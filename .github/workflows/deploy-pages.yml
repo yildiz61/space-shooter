@@ -1,8 +1,10 @@
 name: Deploy to GitHub Pages
 
+# Deploys whenever the default branch (or a future main) changes. Pages must be enabled once in
+# Settings -> Pages -> Source: "GitHub Actions".
 on:
   push:
-    branches: [main]
+    branches: [main, claude/arcade-space-shooter-game-l2ly1v]
   workflow_dispatch:
 
 permissions:
