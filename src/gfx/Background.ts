@@ -1,11 +1,12 @@
 import Phaser from 'phaser';
-import { GAME_H, GAME_W } from '../config';
+import { GAME_H } from '../config';
 import { reducedMotion, settings } from '../core/settings';
 import { audio } from '../audio/AudioDirector';
 import { PALETTE } from '../theme/theme';
 import { SKY, type SkyCtx, type SkyFeature } from './sky/layers';
 import { resolveTheme, type SkySpec, type SkyTheme } from './sky/theme';
-import { L2_SUBSETS, ensureGradient, ensureNebula, ensureStarTextures } from './sky/textures';
+import { L2_SUBSETS, NEBULA_H, ensureGradient, ensureNebula, ensureStarTextures } from './sky/textures';
+import { ScrollStrip } from './sky/strip';
 import { MastArchipelago, TitleMoons } from './sky/masts';
 import { TapeNebula } from './sky/tape';
 import { MilkyWay } from './sky/milk';
@@ -25,7 +26,7 @@ const DAWN_FADE = { stars: 0.75, nebula: 0.35 };
  * L0 banded gradient · L2 far twinkling dots · L3 nebula · L4 near dots · L5 the stage's signature
  * scenery (+ FX). L1, the sky map with pinned stars and constellations, is src/game/SkyMap.ts and
  * draws above all of this. Everything is pre-baked into canvas textures and shown through a handful
- * of TileSprites / Images, so a frame only moves tile offsets and a few alphas (phones stay at 60 fps).
+ * of plain Images (wrapping strips), so a frame only moves a few positions and alphas (phones stay at 60 fps).
  *
  * Calm rules: backgrounds ≤ 30 % lightness, layers ≤ 40 px/s, FX ≤ 60 px/s at ≤ 15 % alpha, no
  * blinking; reduced motion runs L3–L5 at 25 %, hides FX and freezes twinkle / deco / boil.
@@ -33,11 +34,11 @@ const DAWN_FADE = { stars: 0.75, nebula: 0.35 };
 export class Background {
   private scene: Phaser.Scene;
   private theme: SkyTheme;
-  private sky: Phaser.GameObjects.TileSprite;
-  private dawnSky: Phaser.GameObjects.TileSprite | null = null;
-  private far: Phaser.GameObjects.TileSprite[] = [];
-  private nebula: Phaser.GameObjects.TileSprite;
-  private near: Phaser.GameObjects.TileSprite;
+  private sky: Phaser.GameObjects.Image;
+  private dawnSky: Phaser.GameObjects.Image | null = null;
+  private far: ScrollStrip[] = [];
+  private nebula: ScrollStrip;
+  private near: ScrollStrip;
   private feature: SkyFeature | null = null;
   private ctx: SkyCtx = { time: 0, rm: false, boil: true, dawn: 0 };
   /** Scroll accumulators (px); applied rounded so layers step in whole pixels. */
@@ -55,17 +56,14 @@ export class Background {
     this.ctx.boil = settings.get('boil') && !this.ctx.rm;
 
     ensureStarTextures(scene);
-    const full = (key: string, depth: number) =>
-      scene.add.tileSprite(0, 0, GAME_W, GAME_H, key).setOrigin(0).setDepth(depth).setScrollFactor(0);
-
-    this.sky = full(ensureGradient(scene, th.key, th.stops), SKY.L0.depth);
-    for (let i = 0; i < L2_SUBSETS; i++) this.far.push(full(`sky_l2_${i}`, SKY.L2.depth).setAlpha(SKY.L2.alpha));
-    this.nebula = full(ensureNebula(scene, th.key, th.haze, th.seed), SKY.L3.depth).setAlpha(th.hazeAlpha);
-    this.near = full('sky_l4', SKY.L4.depth).setAlpha(SKY.L4.alpha);
+    this.sky = scene.add.image(0, 0, ensureGradient(scene, th.key, th.stops)).setOrigin(0).setDepth(SKY.L0.depth).setScrollFactor(0);
+    for (let i = 0; i < L2_SUBSETS; i++) this.far.push(new ScrollStrip(scene, `sky_l2_${i}`, SKY.L2.depth));
+    this.nebula = new ScrollStrip(scene, ensureNebula(scene, th.key, th.haze, th.seed), SKY.L3.depth);
+    this.near = new ScrollStrip(scene, 'sky_l4', SKY.L4.depth);
     // every stage starts its nebula somewhere else along the tile
-    this.scroll.nebula = -((th.seed * 37) % 1280);
-    this.scroll.far = -((th.seed * 13) % GAME_H);
-    this.scroll.near = -((th.seed * 29) % GAME_H);
+    this.scroll.nebula = (th.seed * 37) % NEBULA_H;
+    this.scroll.far = (th.seed * 13) % GAME_H;
+    this.scroll.near = (th.seed * 29) % GAME_H;
 
     this.feature = this.createFeature(th);
     if (this.feature?.onBeat) {
@@ -119,7 +117,7 @@ export class Background {
     c.dawn += Phaser.Math.Clamp(this.dawnTarget - c.dawn, -step, step);
     if (c.dawn > 0 && !this.dawnSky) {
       this.dawnSky = this.scene.add
-        .tileSprite(0, 0, GAME_W, GAME_H, ensureGradient(this.scene, 'dawn', DAWN_STOPS))
+        .image(0, 0, ensureGradient(this.scene, 'dawn', DAWN_STOPS))
         .setOrigin(0)
         .setDepth(SKY.DAWN.depth)
         .setScrollFactor(0)
@@ -133,12 +131,11 @@ export class Background {
     this.scroll.far += SKY.L2.speed * k;
     this.scroll.nebula += SKY.L3.speed * k * rmK;
     this.scroll.near += SKY.L4.speed * k * rmK;
-    const farY = -Math.round(this.scroll.far);
-    for (const f of this.far) f.tilePositionY = farY;
-    this.nebula.tilePositionY = -Math.round(this.scroll.nebula);
-    this.near.tilePositionY = -Math.round(this.scroll.near);
+    for (const f of this.far) f.setOffset(this.scroll.far);
+    this.nebula.setOffset(this.scroll.nebula);
+    this.near.setOffset(this.scroll.near);
 
-    // L2 twinkle at 0.3 Hz: three subsets 120° apart, so the field as a whole never pulses
+    // L2 twinkle at 0.3 Hz: two halves in antiphase, so the field as a whole never pulses
     const starFade = 1 - DAWN_FADE.stars * c.dawn;
     for (let i = 0; i < this.far.length; i++) {
       const tw = c.rm ? 0.85 : 0.7 + 0.3 * Math.sin(c.time * Math.PI * 2 * SKY.L2.twinkleHz + (i * Math.PI * 2) / L2_SUBSETS);

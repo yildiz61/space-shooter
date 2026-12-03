@@ -3,8 +3,11 @@ import { DEPTH, GAME_W } from '../config';
 import { listen } from '../core/bus';
 import { InputController } from '../core/input';
 import { currentLang, t } from '../core/i18n';
-import { reducedMotion } from '../core/settings';
+import { reducedMotion, settings } from '../core/settings';
+import { audio } from '../audio/AudioDirector';
 import { CONSTELLATIONS } from '../data/constellations';
+import { RichText, uiPx } from '../ui/RichText';
+import { installDisplay, rotateHintVisible } from '../ui/display';
 import { PALETTE, textStyle } from '../theme/theme';
 import type { GameScene } from './GameScene';
 
@@ -34,8 +37,8 @@ export class HudScene extends Phaser.Scene {
   private lv!: Phaser.GameObjects.Text;
   private mailIcon!: Phaser.GameObjects.Image;
   private xpG!: Phaser.GameObjects.Graphics;
-  private harmony!: Phaser.GameObjects.Text;
-  private harmonyIcon!: Phaser.GameObjects.Image;
+  /** "{icon:note} ×1,25" (§3), rendered with its inline note icon. */
+  private harmony!: RichText;
   private moonsG!: Phaser.GameObjects.Graphics;
   private moons: Phaser.GameObjects.Image[] = [];
   private bossG!: Phaser.GameObjects.Graphics;
@@ -65,6 +68,7 @@ export class HudScene extends Phaser.Scene {
   }
 
   create(): void {
+    installDisplay(this.game);
     this.msgs = [];
     this.msgQueue = [];
     this.fadables = [];
@@ -78,7 +82,7 @@ export class HudScene extends Phaser.Scene {
     this.constG = this.add.graphics().setDepth(d);
     this.fadables.push({ objs: [this.constG], x: 8, y: 26, w: 44, h: 18 });
     // clock (180, 6)
-    this.clock = this.add.text(GAME_W / 2, 6, '', textStyle('hud')).setOrigin(0.5, 0).setDepth(d);
+    this.clock = this.add.text(GAME_W / 2, 6, '', textStyle('hud', { fontSize: uiPx(16) })).setOrigin(0.5, 0).setDepth(d);
     this.fadables.push({ objs: [this.clock], x: 130, y: 4, w: 100, h: 18 });
     // tea break button (316, 0), 44×44
     const tea = this.add.image(338, 18, 'icon_cup').setDepth(d).setInteractive(new Phaser.Geom.Rectangle(-16, -18, 44, 44), Phaser.Geom.Rectangle.Contains);
@@ -87,7 +91,7 @@ export class HudScene extends Phaser.Scene {
     // boss unrest bar (y 40)
     this.bossG = this.add.graphics().setDepth(d).setVisible(false);
     this.bossMoon = this.add.image(72, 42, 'moonphase', 0).setDepth(d).setVisible(false);
-    this.bossName = this.add.text(GAME_W / 2, 50, '', textStyle('body')).setOrigin(0.5, 0).setDepth(d).setVisible(false);
+    this.bossName = this.add.text(GAME_W / 2, 50, '', textStyle('body', { fontSize: uiPx(16) })).setOrigin(0.5, 0).setDepth(d).setVisible(false);
     // weapon badge (8, 616) + pips
     this.badge = this.add.image(16, 624, 'badge_base').setDepth(d);
     this.pipsG = this.add.graphics().setDepth(d);
@@ -98,9 +102,8 @@ export class HudScene extends Phaser.Scene {
     this.xpG = this.add.graphics().setDepth(d);
     this.fadables.push({ objs: [this.lv, this.mailIcon, this.xpG], x: 56, y: 608, w: 212, h: 24 });
     // harmony (270, 614)
-    this.harmonyIcon = this.add.image(274, 620, 'icon_note').setDepth(d).setVisible(false);
-    this.harmony = this.add.text(282, 620, '', textStyle('hud')).setOrigin(0, 0.5).setDepth(d).setVisible(false);
-    this.fadables.push({ objs: [this.harmony, this.harmonyIcon], x: 266, y: 608, w: 40, h: 24 });
+    this.harmony = new RichText(this, 268, 620, '', textStyle('hud')).setOrigin(0, 0.5).setDepth(d).setVisible(false);
+    this.fadables.push({ objs: [this.harmony], x: 266, y: 608, w: 40, h: 24 });
     // lullaby moons (300–352, 616)
     this.moonsG = this.add.graphics().setDepth(d);
     for (let i = 0; i < 4; i++) this.moons.push(this.add.image(310 + i * 14, 621, 'moon_empty').setDepth(d));
@@ -137,8 +140,8 @@ export class HudScene extends Phaser.Scene {
       this.state.mult = p.mult;
       const show = p.mult > 1;
       const num = p.mult.toFixed(2).replace(/0$/, '');
-      this.harmony.setVisible(show).setText(`×${currentLang() === 'de' ? num.replace('.', ',') : num}`);
-      this.harmonyIcon.setVisible(show);
+      this.harmony.setVisible(show);
+      if (show) this.harmony.setText(t('hud_harmony', { mult: currentLang() === 'de' ? num.replace('.', ',') : num }));
     });
     listen(this, 'boss:show', (p) => {
       this.state.boss = true;
@@ -160,6 +163,20 @@ export class HudScene extends Phaser.Scene {
     });
     listen(this, 'message', (p) => this.msgQueue.push({ text: p.text, ms: Math.max(2000, p.ms ?? 2200) }));
 
+    // §11 "Pause bei Fokusverlust": the game takes a tea break when the page loses focus
+    const offFocus = audio.on('focus', (focused) => {
+      if (!focused && settings.get('pauseOnBlur')) this.pauseGame();
+    });
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, offFocus);
+    // §12 "Stumm: M"
+    const onMute = () => {
+      if (!this.game_?.scene.isActive()) return;
+      const muted = audio.toggleMute();
+      this.msgQueue.push({ text: t(muted ? 'muted' : 'unmuted'), ms: 2000 });
+    };
+    this.input.keyboard?.on('keydown-M', onMute);
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => this.input.keyboard?.off('keydown-M', onMute));
+
     this.drawSignal();
     this.drawConstellation();
     this.drawXp();
@@ -169,7 +186,7 @@ export class HudScene extends Phaser.Scene {
 
   private pauseGame(): void {
     const g = this.game_;
-    if (!g) return;
+    if (!g || !g.scene.isActive()) return;
     (g as unknown as { inputCtl: InputController }).inputCtl.triggerPause();
   }
 
@@ -292,7 +309,7 @@ export class HudScene extends Phaser.Scene {
     while (this.msgQueue.length && this.msgs.length < 2) {
       const q = this.msgQueue.shift()!;
       const y = 260 + this.msgs.length * 24;
-      const txt = this.add.text(GAME_W / 2, y, q.text, textStyle('menu', { align: 'center', wordWrap: { width: 320 } })).setOrigin(0.5).setDepth(DEPTH.HUD + 1).setAlpha(0);
+      const txt = this.add.text(GAME_W / 2, y, q.text, textStyle('menu', { fontSize: uiPx(24), align: 'center', wordWrap: { width: 320 } })).setOrigin(0.5).setDepth(DEPTH.HUD + 1).setAlpha(0);
       this.tweens.add({ targets: txt, alpha: 0.9, duration: reducedMotion() ? 1 : 300 });
       this.msgs.push({ text: txt, until: time + q.ms });
     }
@@ -309,5 +326,7 @@ export class HudScene extends Phaser.Scene {
       for (const o of f.objs) (o as unknown as Phaser.GameObjects.Components.Alpha).setAlpha(a);
     }
     for (const o of this.touchUi) (o as Phaser.GameObjects.Container).setVisible(InputController.touchSeen);
+    // a phone turned sideways shows the rotate hint (DOM); the game waits in a tea break meanwhile
+    if (rotateHintVisible()) this.pauseGame();
   }
 }

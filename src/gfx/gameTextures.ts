@@ -376,9 +376,7 @@ export function generatePanelTextures(scene: Phaser.Scene): void {
     ctx.fillRect(1, 2, 14, 12);
     ctx.fillStyle = 'rgba(67,48,107,0.95)';
     ctx.fillRect(2, 2, 12, 12);
-    ctx.fillStyle = 'rgba(251,240,218,0.06)';
-    ctx.fillRect(5, 6, 1, 1);
-    ctx.fillRect(10, 9, 1, 1);
+    // no speckles inside: the 9-slice centre (4..12) is stretched and would turn them into grey boxes
   });
   // postcard (listener mail) 96×128: cream with peach border
   canvasTexture(scene, 'postcard', 96, 128, (ctx) => {

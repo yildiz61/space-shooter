@@ -97,7 +97,8 @@ function planPlay(input: StepInput): NoteEvent[] {
   switch (song.keys) {
     case 'lofi':
       if (chordBar === 0 && s === 0) out.push(ev('keys', chord.chord, hold, 0.5, GROOVE.strumSec));
-      else if (chordBar > 0 && s === 0) out.push(ev('keys', top(3), 12, 0.3, GROOVE.strumSec));
+      // held boss chords get a soft top re-strike; short enough that 4 + 2 + 2 never exceeds 6 voices
+      else if (chordBar > 0 && s === 0) out.push(ev('keys', top(2), 8, 0.3, GROOVE.strumSec));
       if (s === 10) out.push(ev('keys', top(2), 5, chordBar === 0 ? 0.26 : 0.22, GROOVE.strumSec * 0.7));
       break;
     case 'sparse':

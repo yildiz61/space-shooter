@@ -7,6 +7,8 @@ const NOTE_INDEX: Record<string, number> = {
   C: 0, 'C#': 1, Db: 1, D: 2, 'D#': 3, Eb: 3, E: 4, F: 5, 'F#': 6, Gb: 6, G: 7, 'G#': 8, Ab: 8, A: 9, 'A#': 10, Bb: 10, B: 11,
 };
 const SHARP_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+/** Relative majors of the game's minor keys read best with flats (c minor → Eb, not D#). */
+const FLAT_NAMES = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'Gb', 'G', 'Ab', 'A', 'Bb', 'B'];
 
 /** "A#3" -> 58 (MIDI). */
 export function noteToMidi(note: string): number {
@@ -115,7 +117,7 @@ export function pentatonicFifthDegree(degree: number): number {
 /** Root of the major key that shares the scale's notes (the key itself, or the relative major). */
 export function relativeMajorRoot(root: string, scale: ScaleName): string {
   const minorish = scale === 'minor' || scale === 'minorPentatonic' || scale === 'dorian';
-  return minorish ? SHARP_NAMES[(pitchClass(root) + 3) % 12] : SHARP_NAMES[pitchClass(root)];
+  return minorish ? FLAT_NAMES[(pitchClass(root) + 3) % 12] : root;
 }
 
 /** Notes of a major ninth chord (1 3 5 7 9) on `root`, starting in `octave`. */

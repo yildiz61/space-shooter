@@ -19,6 +19,7 @@ import { GiftSystem } from '../game/Gifts';
 import { Boss } from '../game/Boss';
 import { StageDirector, type Section } from '../game/StageDirector';
 import { Effects } from '../game/Effects';
+import { Finale, FINALE_BOSS_ID, SNOW_STAGE_ID } from '../game/Finale';
 import { Background } from '../gfx/Background';
 import { PostFx } from '../gfx/postfx';
 import { ENEMIES } from '../data/enemies';
@@ -30,6 +31,7 @@ import type { StageDef } from '../data/types';
 import { PALETTE, hex, textStyle } from '../theme/theme';
 import { showStageCard } from '../ui/StageCard';
 import { showPostcard } from '../ui/Postcard';
+import { showCassetteFlip } from '../ui/CassetteFlip';
 
 export interface GameSceneData {
   /** Start a brand-new run (resets RunState). */
@@ -87,6 +89,11 @@ export class GameScene extends BaseScene {
   private timeScale = 1;
   private calmCountThisSec = 0;
   private calmSecT = 0;
+  /** B2: holes open in the snow static where stars are pinned and the Static is calmed (§10). */
+  private snowHoles = false;
+  /** B2 finale (constellation helpers, nodding off, dawn); null on every other stage. */
+  private finale: Finale | null = null;
+  private signedOff = false;
 
   constructor() {
     super('Game');
@@ -185,6 +192,29 @@ export class GameScene extends BaseScene {
     this.effects = new Effects(this, { puff: 'fx_puff', spark: 'fx_spark', ring: 'fx_ring' });
     new PostFx(this);
 
+    // ---------------------------------------------------------------- B2: snow holes + the finale
+    this.snowHoles = st.id === SNOW_STAGE_ID;
+    // every pinned star (caught too late, a missed shooting star, the stage-end pin) opens the
+    // keys filter a little; on B2 it also opens a hole in the snow
+    const pinStar = this.sky.pin.bind(this.sky);
+    this.sky.pin = (x, y, big) => {
+      pinStar(x, y, big);
+      audio.starPinned();
+      if (this.snowHoles) this.bg.punchHole(x, y);
+    };
+    this.signedOff = false;
+    this.finale =
+      st.boss === FINALE_BOSS_ID
+        ? new Finale({
+            scene: this,
+            weapons: this.weapons,
+            stars: this.stars,
+            bg: this.bg,
+            ship: () => this.player,
+            earned: () => run.earned,
+          })
+        : null;
+
     this.director = new StageDirector(
       st,
       {
@@ -217,8 +247,13 @@ export class GameScene extends BaseScene {
     audio.playSongById(checkpoint === 'boss' ? st.bossSong : st.song);
     audio.setIntensity(1);
     audio.setLowSignal(run.signal === 1);
-    this.events.on(Phaser.Scenes.Events.RESUME, () => this.inputCtl.flush());
-    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => this.cleanup());
+    // scene events outlive restarts: the resume listener is removed again on shutdown
+    const onResume = () => this.inputCtl.flush();
+    this.events.on(Phaser.Scenes.Events.RESUME, onResume);
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+      this.events.off(Phaser.Scenes.Events.RESUME, onResume);
+      this.cleanup();
+    });
 
     this.fadeIn(500);
     if (checkpoint === 'start') showStageCard(this, st);
@@ -234,6 +269,8 @@ export class GameScene extends BaseScene {
     this.weapons?.clear();
     this.boss?.destroy();
     this.boss = null;
+    this.finale?.destroy();
+    this.finale = null;
   }
 
   // ================================================================== frame
@@ -280,6 +317,7 @@ export class GameScene extends BaseScene {
     this.bullets.update(dt);
     this.enemies.update(dt);
     this.boss?.update(dt);
+    this.finale?.update(dt, this.boss);
     this.stars.magnetRadius = run.magnetRadius;
     this.stars.coneLength = run.coneLength;
     this.stars.coneHalfAngle = run.coneHalfAngle;
@@ -300,7 +338,7 @@ export class GameScene extends BaseScene {
     if (this.lullabyCooldown > 0) this.lullabyCooldown -= dt;
 
     // ---------------------------------------------------------------- level-up breather
-    if (run.pendingLevelUps > 0 && this.mode === 'play' && alive) {
+    if (run.pendingLevelUps > 0 && this.mode === 'play' && alive && !this.finale?.quiet) {
       this.levelWaitT += dt;
       const now8 = this.levelWaitT >= 8;
       const breather =
@@ -317,6 +355,7 @@ export class GameScene extends BaseScene {
       this.calmCountThisSec = 0;
     }
     audio.setIntensity(this.boss && !this.boss.calmed ? 3 : this.enemies.count > 0 ? 2 : 1);
+    audio.setEnemyCount(this.enemies.count); // station noise follows the Static (deduplicated in audio)
     this.clockT -= dt;
     if (this.clockT <= 0) {
       this.clockT = 1;
@@ -395,7 +434,10 @@ export class GameScene extends BaseScene {
       this.boss = new Boss(this, def, this.bullets, {
         playerPos: () => this.player,
         bulletsToStars: () => this.bullets.convertAll(),
-        onPhase: () => undefined,
+        // boss songs: P2 brings 16th hats, P3 bass octaves (mid-bosses ride the stage song)
+        onPhase: (b, i) => {
+          if (!b.def.mid) audio.setBossPhase(i + 1);
+        },
         onCalmed: (b) => this.onBossCalmed(b),
         onLeave: (b) => {
           bus.emit('message', { text: t('drifted_off', { name: tr(b.def.name) }) });
@@ -436,6 +478,11 @@ export class GameScene extends BaseScene {
     if (b.def.mid) {
       this.director.bossDone();
       audio.playSongById(this.stage.song);
+    } else if (this.finale && b.def.id === FINALE_BOSS_ID) {
+      // the finale has no postcard: dawn (≈ 20 s with the calm), then the station signs off (§10, §13)
+      this.director.bossDone();
+      this.mode = 'stageEnd';
+      this.finale.startDawn(() => this.signOff());
     } else {
       this.director.bossDone();
       this.time.delayedCall(2500, () => this.endStage());
@@ -546,7 +593,8 @@ export class GameScene extends BaseScene {
       return;
     }
     const boss = this.boss;
-    if (boss && boss.alive && !boss.calmed && !boss.leaving) {
+    // a boss nodding off (finale) never attacks again, not even by touch
+    if (boss && boss.alive && !boss.calmed && !boss.leaving && !boss.draining) {
       if (Phaser.Math.Distance.Between(boss.x, boss.y, p.x, p.y) <= boss.def.radius * 0.7 + r) {
         this.onPlayerHit();
         return;
@@ -581,6 +629,7 @@ export class GameScene extends BaseScene {
 
   private onEnemyCalmed(e: Enemy, bonus: number): void {
     const { x, y } = e.spr;
+    if (this.snowHoles) this.bg.punchHole(x, y);
     const node = this.wishNodes.get(e.id);
     if (e.def.wishling) {
       this.stars.release(x, y, e.def.dust, 0, 1, false, node ?? -1);
@@ -797,6 +846,18 @@ export class GameScene extends BaseScene {
   private endStage(): void {
     if (this.mode === 'stageEnd') return;
     this.mode = 'stageEnd';
+    this.recordStage();
+    showPostcard(this, {
+      stage: this.stage,
+      mask: run.constellationMask,
+      pinned: this.sky.pinnedPositions,
+      perks: Object.keys(run.perks),
+      onDone: () => this.nextStage(),
+    });
+  }
+
+  /** Stage cleared: pins what still floats and saves the sky record (constellation, reach, lifetime starlight). */
+  private recordStage(): void {
     this.stars.pinAll();
     // stage cleared: +1 signal
     run.signal = Math.min(run.maxSignal, run.signal + TUNING.signal.stageClearBonus);
@@ -811,20 +872,32 @@ export class GameScene extends BaseScene {
     if (cid === 'crescent') save.unlock('little_moon');
     save.addLifetime(this.stageStarlight);
     save.persist();
-    showPostcard(this, {
-      stage: this.stage,
-      mask: run.constellationMask,
-      pinned: this.sky.pinnedPositions,
-      perks: Object.keys(run.perks),
-      onDone: () => this.nextStage(),
-    });
+  }
+
+  /**
+   * B2 finale, after the dawn: the sky record is saved, the run is over (no resume), and the
+   * station signs off (§1). The SignOff scene starts already at dawn and keeps the dawn song playing.
+   */
+  private signOff(): void {
+    if (this.signedOff) return;
+    this.signedOff = true;
+    this.recordStage();
+    save.data.resume = null;
+    save.persist();
+    this.fadeTo(() => {
+      this.scene.stop('Hud');
+      this.scene.start('SignOff', { dawn: true });
+    }, 1200);
   }
 
   private nextStage(): void {
     const next = run.stageIndex + 1;
     if (next < STAGES.length) {
       run.stageIndex = next;
-      this.fadeTo(() => this.scene.restart({ fresh: true } satisfies GameSceneData));
+      const go = () => this.fadeTo(() => this.scene.restart({ fresh: true } satisfies GameSceneData));
+      // A2 → B1: the cassette is flipped to side B (§1, §13 #4)
+      if (next === 2) showCassetteFlip(this, go);
+      else go();
     } else {
       save.data.resume = null;
       save.persist();

@@ -8,17 +8,14 @@ import { SKY } from './layers';
 /**
  * Baked textures for the shared sky layers. Everything is generated once and cached in the
  * texture manager (keys are stable, so scene restarts cost nothing):
- *  - L0 / dawn gradients are only 4 px wide (the Bayer pattern repeats every 4 px) and tile
- *    horizontally in a TileSprite,
+ *  - L0 / dawn gradients are full-screen (shown as a plain Image: the cheapest draw there is),
  *  - the L3 nebula is a 360×1280 seamless tile (§2),
- *  - L2 / L4 star dots are shared by every stage (three L2 subsets twinkle out of phase).
+ *  - L2 / L4 star dots are shared by every stage (two L2 halves twinkle in antiphase).
  */
 
-/** Width of the gradient strip; one Bayer period. */
-const STRIP_W = 4;
 /** Nebula tile height (§2: "Kachel von 360×1280 px"). */
 export const NEBULA_H = 1280;
-export const L2_SUBSETS = 3;
+export const L2_SUBSETS = 2;
 
 /** Paints raw pixels into a fresh canvas texture via ImageData. */
 function pixelTexture(scene: Phaser.Scene, key: string, w: number, h: number, paint: (data: Uint8ClampedArray) => void): void {
@@ -35,7 +32,7 @@ function pixelTexture(scene: Phaser.Scene, key: string, w: number, h: number, pa
 /** L0: 8 dithered bands from the stops (top → bottom). Returns the texture key. */
 export function ensureGradient(scene: Phaser.Scene, key: string, stops: readonly number[], bands = 8): string {
   const k = `sky_l0_${key}`;
-  pixelTexture(scene, k, STRIP_W, GAME_H, (d) => paintBands(d, STRIP_W, GAME_H, bandColors(stops, bands)));
+  pixelTexture(scene, k, GAME_W, GAME_H, (d) => paintBands(d, GAME_W, GAME_H, bandColors(stops, bands)));
   return k;
 }
 

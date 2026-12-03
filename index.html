@@ -3,10 +3,17 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, user-scalable=no" />
-    <title>space-shooter</title>
+    <meta name="theme-color" content="#161433" />
+    <meta name="description" content="STARHUSH FM: ein gemütliches Lofi-Arcade-Spiel auf UKW 88,0 · a cozy lofi arcade broadcast on 88.0 FM." />
+    <title>STARHUSH FM</title>
   </head>
   <body>
     <div id="game"></div>
+    <!-- Shown by CSS only on phones held sideways (style.css); the text follows the game language. -->
+    <div id="rotate-hint" role="alert" aria-live="polite">
+      <div class="rotate-phone" aria-hidden="true"><span></span></div>
+      <p class="rotate-text">Bitte hochkant halten · Please rotate</p>
+    </div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

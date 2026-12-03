@@ -39,7 +39,7 @@ export const BUS_DB = {
  * gently (−18 dB threshold, 3:1) and the game sits at a comfortable loudness next to other tabs.
  * Peaks are still capped by the −3 dB limiter. Tuned by measurement (headless probe).
  */
-export const MASTER_TRIM_DB = 9;
+export const MASTER_TRIM_DB = 16;
 
 /** Instrument volumes inside their bus (§4 instrument table). */
 export const INSTRUMENT_DB = {
@@ -87,7 +87,7 @@ export const MIX = {
   sendPad: 0.45,
   sendLead: 0.15,
   sendKeys: 0.1,
-  /** Tape wow (Vibrato 0.4 Hz). */
+  /** Tape wow (a delay line swinging at 0.4 Hz, depth as Tone.Vibrato). */
   wowHz: 0.4,
   wowDepth: 0.03,
   /** Player hit: music LPF 1.2 s at 1.2 kHz, wow briefly 0.08. */

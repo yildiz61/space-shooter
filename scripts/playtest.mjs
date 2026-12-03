@@ -142,6 +142,8 @@ await page.evaluate((botOn) => {
       ty = Math.max(300, Math.min(590, badge.img.y + 2));
     } else if (b && b.alive && !b.calmed && !b.leaving) {
       tx = b.x;
+      // short-range weapons (bass pulses reach ~190 px): close in under the boss, never above y 260
+      if (R?.weapon === 'bass') ty = Math.max(260, Math.min(540, b.y + 150 + 30 * (R.weaponLevel - 1)));
       if (stars.length && b.inBreath) listen = true;
     } else {
       const mix = gs.gifts.mixtapes.find((m) => m.spr.active && m.spr.x > 20 && m.spr.x < 340);
@@ -166,8 +168,9 @@ await page.evaluate((botOn) => {
     let ry = 0;
     let near = 0;
     for (const u of gs.bullets.list) {
-      const ox = p.x - u.x;
-      const oy = p.y - u.y;
+      // bullets keep their position on the image (Bullet.img), not on the record itself
+      const ox = p.x - u.img.x;
+      const oy = p.y - u.img.y;
       const dd = Math.hypot(ox, oy);
       if (dd < 70 && dd > 0.1) {
         const w = (70 - dd) / 70;
@@ -177,6 +180,9 @@ await page.evaluate((botOn) => {
       }
     }
     if (Math.hypot(rx, ry) > 0.25) {
+      // symmetric threats (a column falling straight onto the ship) cancel out sideways: step out
+      // toward the roomier side instead of only backing off
+      if (Math.abs(rx) < Math.abs(ry) * 0.35) rx += (p.x < 180 ? 1 : -1) * Math.abs(ry) * 0.8;
       dx = rx;
       dy = ry;
     }

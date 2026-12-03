@@ -7,7 +7,9 @@ import { audio } from '../audio/AudioDirector';
 import { PERK_BY_ID } from '../data/perks';
 import { run, type MailCard } from '../game/RunState';
 import { Rng } from '../core/rng';
-import { PALETTE, hex, textStyle } from '../theme/theme';
+import { InputController } from '../core/input';
+import { RichText } from '../ui/RichText';
+import { PALETTE, THEME, hex, textStyle } from '../theme/theme';
 import type { GameScene } from './GameScene';
 
 interface CardView {
@@ -49,12 +51,14 @@ export class ListenerMailScene extends BaseScene {
     this.add.text(GAME_W / 2, 64, t('mail_title'), textStyle('heading')).setOrigin(0.5).setDepth(DEPTH.OVERLAY + 1);
     this.add.text(GAME_W / 2, 92, `${t('lv')} ${run.level}`, textStyle('label', { color: hex(PALETTE.seaGlass) })).setOrigin(0.5).setDepth(DEPTH.OVERLAY + 1);
     this.rerollText = this.add
-      .text(GAME_W / 2, 530, '', textStyle('body', { color: 'rgba(251,240,218,0.7)' }))
+      .text(GAME_W / 2, 530, '', textStyle('body', { color: THEME.css.textDim }))
       .setOrigin(0.5)
       .setDepth(DEPTH.OVERLAY + 1)
       .setInteractive({ useHandCursor: true });
     this.rerollText.on('pointerdown', () => this.reroll());
-    this.add.text(GAME_W / 2, 560, t('mail_hint').replace('{icon:play} ', ''), textStyle('body', { color: 'rgba(251,240,218,0.5)' })).setOrigin(0.5).setDepth(DEPTH.OVERLAY + 1);
+    // "{icon:back}{icon:play} choose · fire confirms" — or the tap version on touch screens
+    const touch = InputController.touchSeen;
+    new RichText(this, GAME_W / 2, 560, t(touch ? 'mail_hint_touch' : 'mail_hint'), textStyle('body', { color: 'rgba(251,240,218,0.6)' })).setOrigin(0.5).setDepth(DEPTH.OVERLAY + 1);
     this.build(data.cards);
     this.lockUntil = this.time.now + LIMITS.LEVELUP_INPUT_LOCK_MS;
   }
@@ -105,7 +109,8 @@ export class ListenerMailScene extends BaseScene {
       }
     });
     this.select(0, true);
-    this.rerollText.setText(run.rerollsLeft > 0 ? `[X] ${t('mail_reroll')}` : '').setVisible(run.rerollsLeft > 0);
+    // the tap target reads plainly on touch; keyboards see their key
+    this.rerollText.setText(run.rerollsLeft > 0 ? (InputController.touchSeen ? t('mail_reroll') : t('mail_reroll_key')) : '').setVisible(run.rerollsLeft > 0);
   }
 
   private describe(card: MailCard): { icon: string; name: string; desc: string; rank: number; max: number } {

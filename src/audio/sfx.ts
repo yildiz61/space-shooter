@@ -1,9 +1,8 @@
-import type * as Tone from 'tone';
 import type { AudioGraph } from './graph';
 import { SFX_INSTRUMENT_DB as I } from './mix';
 import type { SfxRule } from './sfxGate';
 import { maj9, midiToNote, noteToFreq, noteToMidi, pcToNote, relativeMajorRoot, scaleNote, type ChordTones, type ScaleName } from './theory';
-import type { VoicePool, MonoVoice } from './voices';
+import type { LeanNoise, LeanSynth, NoteHandle, Shape } from './voices';
 
 /**
  * Every SFX name the game uses. Several are older names kept as aliases of a design SFX.
@@ -40,9 +39,10 @@ export interface SfxHost {
   readonly chord: ChordTones;
   /** Home key of the current song. */
   readonly key: { root: string; scale: ScaleName };
-  /** Plays a note on a voice pool at a target level (dB) and remembers it for eviction. */
-  voice<V extends MonoVoice>(pool: VoicePool<V>, note: string, dur: number, time: number, db: number, instrumentDb: number): V;
-  noise(synth: Tone.NoiseSynth, dur: number, time: number, db: number, instrumentDb: number): void;
+  /** Plays a note on an instrument at a target level (dB) and remembers it for eviction. */
+  voice(pool: LeanSynth, note: string, dur: number, time: number, db: number, instrumentDb: number): NoteHandle;
+  /** A noise burst; `shape` overrides the instrument's envelope (air swells). */
+  noise(n: LeanNoise, dur: number, time: number, db: number, instrumentDb: number, shape?: Shape): void;
   pluck(note: string, time: number, db: number): void;
   /** Audio time of the next downbeat (or a beat from now when the music is stopped). */
   nextDownbeat(time: number): number;
@@ -122,8 +122,7 @@ export const SFX_RECIPES: Record<SfxKind, SfxRecipe> = {
     play: (h, t) => {
       const from = pcToNote(h.chord.third, 3);
       const to = down(h.chord.root, from);
-      const v = h.voice(h.g.glide, from, 0.32, t, -21, I.glide);
-      v.frequency.exponentialRampTo(noteToFreq(to), 0.25, t + 0.04);
+      h.voice(h.g.glide, from, 0.32, t, -21, I.glide).glide(noteToFreq(to), 0.25, t + 0.04);
     },
   },
 
@@ -161,8 +160,7 @@ export const SFX_RECIPES: Record<SfxKind, SfxRecipe> = {
   mixtapeOpen: {
     dur: 0.8,
     play: (h, t) => {
-      const v = h.voice(h.g.sine, pcToNote(h.chord.fifth, 4), 0.08, t, -20, I.sine);
-      v.frequency.exponentialRampTo(noteToFreq(pcToNote(h.chord.fifth, 3)), 0.07, t + 0.01);
+      h.voice(h.g.sine, pcToNote(h.chord.fifth, 4), 0.08, t, -20, I.sine).glide(noteToFreq(pcToNote(h.chord.fifth, 3)), 0.07, t + 0.01);
       homeTriad(h, 5).forEach((n, i) => h.voice(h.g.celesta, n, 0.3, t + 0.06 + i * 0.045, -16, I.celesta));
     },
   },
@@ -192,8 +190,7 @@ export const SFX_RECIPES: Record<SfxKind, SfxRecipe> = {
     dur: 0.55,
     play: (h, t) => {
       const from = pcToNote(h.chord.root, 4);
-      const v = h.voice(h.g.sine, from, 0.42, t, -14, I.sine);
-      v.frequency.exponentialRampTo(noteToFreq(from) / 2, 0.4, t + 0.01);
+      h.voice(h.g.sine, from, 0.42, t, -14, I.sine).glide(noteToFreq(from) / 2, 0.4, t + 0.01);
       h.hitReaction(t);
     },
   },
@@ -203,13 +200,10 @@ export const SFX_RECIPES: Record<SfxKind, SfxRecipe> = {
     dur: 2.4,
     play: (h, t) => {
       const g = h.g;
-      g.air.envelope.attack = 0.85;
-      g.air.envelope.decay = 0.08;
-      g.air.envelope.release = 0.3;
       g.airFilter.frequency.cancelScheduledValues(t);
       g.airFilter.frequency.setValueAtTime(300, t);
       g.airFilter.frequency.exponentialRampToValueAtTime(3200, t + 0.9);
-      h.noise(g.air, 0.9, t, -20, I.air);
+      h.noise(g.air, 0.9, t, -20, I.air, { attack: 0.85, decay: 0.08, sustain: 0, release: 0.3 });
       const root = relativeMajorRoot(h.key.root, h.key.scale);
       const chord = maj9(root, 4);
       chord.slice(0, 4).forEach((n) => h.voice(g.sfxPad, n, 1.5, t, -14, I.sfxPad));
@@ -271,12 +265,9 @@ export const SFX_RECIPES: Record<SfxKind, SfxRecipe> = {
       const g = h.g;
       h.voice(g.sfxPad, pcToNote(h.chord.root, 3), 1.4, t, -22, I.sfxPad);
       h.voice(g.sfxPad, pcToNote(h.chord.fifth, 3), 1.4, t + 0.05, -24, I.sfxPad);
-      g.air.envelope.attack = 0.5;
-      g.air.envelope.decay = 0.5;
-      g.air.envelope.release = 0.5;
       g.airFilter.frequency.cancelScheduledValues(t);
       g.airFilter.frequency.setValueAtTime(900, t);
-      h.noise(g.air, 0.6, t, -32, I.air);
+      h.noise(g.air, 0.6, t, -32, I.air, { attack: 0.5, decay: 0.5, sustain: 0, release: 0.5 });
     },
   },
 
@@ -317,13 +308,10 @@ export const SFX_RECIPES: Record<SfxKind, SfxRecipe> = {
     rule: { minGapMs: 60 },
     play: (h, t) => {
       const g = h.g;
-      g.air.envelope.attack = 0.015;
-      g.air.envelope.decay = 0.12;
-      g.air.envelope.release = 0.05;
       g.airFilter.frequency.cancelScheduledValues(t);
       g.airFilter.frequency.setValueAtTime(500, t);
       g.airFilter.frequency.exponentialRampToValueAtTime(2200, t + 0.12);
-      h.noise(g.air, 0.12, t, -30, I.air);
+      h.noise(g.air, 0.12, t, -30, I.air, { attack: 0.015, decay: 0.12, sustain: 0, release: 0.05 });
     },
   },
   // listener mail posted: a stamp "thunk" and a small bell

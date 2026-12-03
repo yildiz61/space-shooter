@@ -36,3 +36,58 @@ body {
   background-color: #161433;
   background-image: repeating-linear-gradient(to right, rgba(124, 110, 158, 0.12) 0, rgba(124, 110, 158, 0.12) 1px, transparent 1px, transparent 24px);
 }
+/*
+ * "Bitte hochkant halten / Please rotate" (DESIGN.md §2): phones held sideways get a calm card over
+ * the game (which pauses through the HUD). Coarse pointer + landscape + phone-sized height only, so
+ * desktops and landscape tablets keep playing with their letterbox. No animation, no blinking.
+ */
+#rotate-hint {
+  display: none;
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  background-color: #161433;
+  /* 4×4 dither toward ink, like the in-game veils */
+  background-image: radial-gradient(rgba(13, 11, 30, 0.55) 1px, transparent 1px);
+  background-size: 4px 4px;
+  color: #fbf0da;
+  font-family: 'VT323', monospace;
+  font-size: 28px;
+  line-height: 1.1;
+  text-align: center;
+  text-shadow: 2px 2px 0 #0d0b1e;
+  touch-action: none;
+}
+#rotate-hint .rotate-text {
+  margin: 0;
+  padding: 0 24px;
+}
+/* a small upright phone: sea-glass outline (UI colour), cream speaker slot */
+#rotate-hint .rotate-phone {
+  position: relative;
+  width: 30px;
+  height: 52px;
+  border: 3px solid #86d1be;
+  border-radius: 6px;
+  box-shadow: 3px 3px 0 #0d0b1e;
+}
+#rotate-hint .rotate-phone span {
+  position: absolute;
+  left: 50%;
+  top: 5px;
+  width: 10px;
+  height: 3px;
+  margin-left: -5px;
+  background: #fbf0da;
+  opacity: 0.7;
+}
+@media (pointer: coarse) and (orientation: landscape) and (max-height: 540px) {
+  #rotate-hint {
+    display: flex;
+  }
+}

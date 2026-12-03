@@ -3,6 +3,7 @@ import { GAME_H, GAME_W } from '../../config';
 import { PALETTE, hex } from '../../theme/theme';
 import { artRng, canvasTexture, framedTexture } from '../pixelart';
 import { SKY, type SkyCtx, type SkyFeature } from './layers';
+import { ScrollStrip } from './strip';
 
 /**
  * A2 "Bandnebel / Tape Nebula" (DESIGN.md §10): two giant open reels turn on the horizon at 2°/s,
@@ -18,7 +19,7 @@ const RIBBONS = [
   { key: 'sky_ribbon_0', len: 168, seed: 21 },
   { key: 'sky_ribbon_1', len: 224, seed: 34 },
 ] as const;
-const DRIZZLE = { w: 180, h: 320, streaks: 34, vy: 55, vx: -8, alphaHi: 0.12, alphaLo: 0.04, showerS: 24 };
+const DRIZZLE = { streaks: 120, vy: 55, alphaHi: 0.12, alphaLo: 0.04, showerS: 24 };
 
 export function ensureTapeTextures(scene: Phaser.Scene): void {
   if (scene.textures.exists('sky_drizzle')) return;
@@ -150,21 +151,18 @@ function bakeRibbon(scene: Phaser.Scene, key: string, len: number, seed: number)
   });
 }
 
-/** Drizzle tile: thin slanted streaks (slant matches their drift), brightest at the falling tip. */
+/** Full-screen drizzle tile: thin windless streaks, brightest at the falling tip (wraps vertically). */
 function bakeDrizzle(scene: Phaser.Scene): void {
-  const { w, h, streaks, vx, vy } = DRIZZLE;
   const rnd = artRng(0xd21);
-  const slant = vx / vy;
-  canvasTexture(scene, 'sky_drizzle', w, h, (ctx) => {
+  canvasTexture(scene, 'sky_drizzle', GAME_W, GAME_H, (ctx) => {
     ctx.fillStyle = hex(PALETTE.cream);
-    for (let i = 0; i < streaks; i++) {
-      const x0 = rnd() * w;
-      const y0 = Math.floor(rnd() * h);
+    for (let i = 0; i < DRIZZLE.streaks; i++) {
+      const x = Math.floor(rnd() * GAME_W);
+      const y0 = Math.floor(rnd() * GAME_H);
       const len = 5 + Math.floor(rnd() * 6);
       for (let k = 0; k < len; k++) {
         ctx.globalAlpha = 0.35 + 0.65 * (k / (len - 1));
-        const x = Math.round(x0 + slant * k + w) % w;
-        ctx.fillRect(x, (y0 + k) % h, 1, 1);
+        ctx.fillRect(x, (y0 + k) % GAME_H, 1, 1);
       }
     }
     ctx.globalAlpha = 1;
@@ -182,11 +180,11 @@ interface Ribbon {
 export class TapeNebula implements SkyFeature {
   private reels: Phaser.GameObjects.Image[] = [];
   private ribbons: Ribbon[] = [];
-  private drizzle: Phaser.GameObjects.TileSprite;
+  private drizzle: ScrollStrip;
   private rnd: () => number;
   private spawnIn = 5;
   private side = 0;
-  private drift = { x: 0, y: 0 };
+  private drift = 0;
   private visible = true;
 
   constructor(scene: Phaser.Scene, seed: number) {
@@ -207,12 +205,8 @@ export class TapeNebula implements SkyFeature {
       this.ribbons.push({ img, active: false, x: 0, y: 0, phase: 0 });
     }
     this.spawn(this.ribbons[0], 250);
-    this.drizzle = scene.add
-      .tileSprite(0, 0, GAME_W, GAME_H, 'sky_drizzle')
-      .setOrigin(0)
-      .setDepth(SKY.FX.depth)
-      .setScrollFactor(0)
-      .setAlpha(DRIZZLE.alphaLo);
+    this.drizzle = new ScrollStrip(scene, 'sky_drizzle', SKY.FX.depth);
+    this.drizzle.alpha = DRIZZLE.alphaLo;
   }
 
   private spawn(r: Ribbon, y?: number): void {
@@ -256,10 +250,8 @@ export class TapeNebula implements SkyFeature {
     const showFx = !ctx.rm && this.visible;
     this.drizzle.setVisible(showFx);
     if (showFx) {
-      this.drift.y += DRIZZLE.vy * dt;
-      this.drift.x += DRIZZLE.vx * dt;
-      this.drizzle.tilePositionY = -Math.round(this.drift.y);
-      this.drizzle.tilePositionX = -Math.round(this.drift.x);
+      this.drift += DRIZZLE.vy * dt;
+      this.drizzle.setOffset(this.drift);
       const shower = 0.5 - 0.5 * Math.cos((ctx.time * Math.PI * 2) / DRIZZLE.showerS);
       this.drizzle.alpha = Math.min(SKY.FX.maxAlpha, DRIZZLE.alphaLo + (DRIZZLE.alphaHi - DRIZZLE.alphaLo) * shower);
     }

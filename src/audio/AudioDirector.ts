@@ -20,7 +20,7 @@ import {
   velocityFor,
   type ChordTones,
 } from './theory';
-import type { MonoVoice, VoicePool } from './voices';
+import type { LeanNoise, LeanSynth, NoteHandle, Shape } from './voices';
 
 export type { SfxName } from './sfx';
 export type { SongId } from './songs';
@@ -32,8 +32,10 @@ export type { SongId } from './songs';
  * - One 16th-note step on Tone.Transport (swing 0.25 on 8ths) drives the pure sequencer
  *   (sequencer.ts) over the song tables (songs.ts). Song changes land on the next downbeat.
  * - Layers M0–M2 follow `setIntensity`; M3, the lead, is played only by caught stars (`starNote`).
- * - Every synth and effect is built once at the first user gesture (graph.ts); nothing is created
- *   while playing. Voices are fixed pools that replace their oldest note at the limit.
+ * - Every instrument and effect is built once at the first user gesture (graph.ts). Instruments
+ *   are lean native-node voices (voices.ts) with a fixed polyphony that replaces the oldest note
+ *   at the limit; only the one-shot oscillators of a note are started per note (as Tone does), so
+ *   silent instruments cost no CPU.
  * - SFX obey the loudness rules (sfxGate.ts) and are tuned to the chord sounding right now.
  */
 
@@ -310,8 +312,9 @@ class AudioDirectorImpl extends TypedEmitter<AudioEvents> {
     this.step = 0;
     this.clock.clear();
     tr.stop(t);
-    tr.bpm.cancelScheduledValues(0);
-    tr.bpm.value = def.bpm;
+    // set the tempo at the real "now" (bpm.value would land at now + lookAhead, after the first step)
+    tr.bpm.cancelScheduledValues(t);
+    tr.bpm.setValueAtTime(def.bpm, t);
     this.applySongSound(def, t, 0.05);
     const layers = this.mixer.force(this.wantedLayers(), this.globalBar);
     for (const k of GAIN_LAYERS) for (const node of this.layerNodes(k)) node.gain.rampTo(layers[k] ? 1 : 0, 0.3, t);
@@ -430,7 +433,9 @@ class AudioDirectorImpl extends TypedEmitter<AudioEvents> {
       tr.bpm.linearRampTo(next.bpm, bars * barSec, time);
       tempoSet = true;
       this.applySongSound(next, time, barSec);
-      this.mixer.want(this.wantedLayers());
+      // a new song is a natural seam: its layers fade in over this bar, without the 2-bar wait
+      this.mixer.force(this.wantedLayers(), this.globalBar);
+      this.fadeLayers(time, barSec);
     }
     if (this.loopRestartPending) {
       this.loopRestartPending = false;
@@ -489,10 +494,10 @@ class AudioDirectorImpl extends TypedEmitter<AudioEvents> {
         g.kick.play('C2', 0.2, t, e.vel);
         break;
       case 'snare':
-        g.snare.triggerAttackRelease(0.1, t, e.vel);
+        g.snare.play(0.1, t, e.vel);
         break;
       case 'hat':
-        g.hat.triggerAttackRelease(0.03, t, e.vel);
+        g.hat.play(0.03, t, e.vel);
         break;
     }
   }
@@ -536,7 +541,7 @@ class AudioDirectorImpl extends TypedEmitter<AudioEvents> {
     if (on) {
       if (this.tapeStopped) return;
       this.tapeStopped = true;
-      for (const p of g.musicPools) p.rampDetune(MIX.tapeStopCents, sec, t);
+      g.tapeDetune.linearRampTo(MIX.tapeStopCents, sec, t);
       g.tape.gain.linearRampTo(0, sec, t);
       setGainDb(g.hiss, -Infinity, sec, t);
       this.updateMusicFilter(sec);
@@ -556,7 +561,7 @@ class AudioDirectorImpl extends TypedEmitter<AudioEvents> {
     if (!g) return;
     this.tapeStopped = false;
     if (this.musicPlaying) Tone.getTransport().start(start);
-    for (const p of g.musicPools) p.rampDetune(0, sec, start);
+    g.tapeDetune.linearRampTo(0, sec, start);
     g.tape.gain.linearRampTo(1, sec, start);
     if (this.musicPlaying) setGainDb(g.hiss, 0, sec, start);
     this.updateMusicFilter(sec, start);
@@ -677,18 +682,19 @@ class AudioDirectorImpl extends TypedEmitter<AudioEvents> {
       get key() {
         return self.song.key;
       },
-      voice<V extends MonoVoice>(pool: VoicePool<V>, note: string, dur: number, time: number, db: number, instrumentDb: number): V {
+      voice(pool: LeanSynth, note: string, dur: number, time: number, db: number, instrumentDb: number): NoteHandle {
         const i = pool.play(note, dur, time, velocityFor(db, instrumentDb));
         self.capture?.push((at) => pool.release(i, at));
-        return pool.voices[i];
+        return pool.handle(i);
       },
-      noise(synth: Tone.NoiseSynth, dur: number, time: number, db: number, instrumentDb: number): void {
-        synth.triggerAttackRelease(dur, time, velocityFor(db, instrumentDb));
+      noise(n: LeanNoise, dur: number, time: number, db: number, instrumentDb: number, shape?: Shape): void {
+        const i = n.play(dur, time, velocityFor(db, instrumentDb), shape);
+        self.capture?.push((at) => n.release(i, at));
       },
       pluck(note: string, time: number, db: number): void {
-        const p = (self.g as AudioGraph).pluck.next();
-        p.play(note, time, velocityFor(db, SFX_INSTRUMENT_DB.pluck));
-        self.capture?.push((at) => p.release(at));
+        const p = (self.g as AudioGraph).pluck;
+        const i = p.play(note, 0.4, time, velocityFor(db, SFX_INSTRUMENT_DB.pluck));
+        self.capture?.push((at) => p.release(i, at));
       },
       nextDownbeat: (time: number) => self.nextDownbeat(time),
       rotate(kind: string): number {
@@ -747,6 +753,7 @@ class AudioDirectorImpl extends TypedEmitter<AudioEvents> {
   get debugState(): {
     ready: boolean;
     context: string;
+    transport: string;
     song: SongId;
     pending: SongId | null;
     playing: boolean;
@@ -762,6 +769,7 @@ class AudioDirectorImpl extends TypedEmitter<AudioEvents> {
     return {
       ready: this.started,
       context: this.started ? Tone.getContext().state : 'none',
+      transport: this.started ? Tone.getTransport().state : 'none',
       song: this.song.id,
       pending: this.pendingSong?.id ?? null,
       playing: this.musicPlaying,
