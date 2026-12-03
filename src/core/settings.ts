@@ -2,31 +2,57 @@ import { TypedEmitter } from './emitter';
 import { loadJson, saveJson } from './storage';
 
 export type LanguagePref = 'auto' | 'de' | 'en';
+export type TapeDeck = 'off' | 'soft' | 'arcade';
+export type TriState = 'auto' | 'on' | 'off';
+export type Difficulty = 'cozy' | 'lofi' | 'nightshift';
 
+/** Player options ("Regler" / Knobs, DESIGN.md §11). */
 export interface Settings {
-  musicVolume: number; // 0..1
-  sfxVolume: number; // 0..1
-  /** Subtle CRT/tape post-processing (scanlines, grain, vignette). */
-  crtFilter: boolean;
-  /** Soft bloom/glow around light sources. */
-  glow: boolean;
-  /** Removes camera shake, parallax drift, background motion extras and flashes. */
-  reducedMotion: boolean;
-  /** Fire automatically while playing (touch always auto-fires). */
+  masterVolume: number; // 0..1
+  musicVolume: number;
+  sfxVolume: number;
+  /** Post-processing preset (the "CRT filter"). */
+  tapeDeck: TapeDeck;
+  reducedMotion: TriState;
+  /** Enemy bullet color (shapes always stay distinct). */
+  bulletHue: 'rose' | 'sky' | 'cream';
+  hitbox: 'always' | 'listen' | 'never';
+  /** Keyboard/gamepad: fire button toggles firing. Touch always fires while a finger is down. */
   autoFire: boolean;
-  /** Always show the player's hitbox dot (otherwise only while focusing). */
-  showHitbox: boolean;
+  levelUpTiming: 'breather' | 'now';
+  gameSpeed: 0.7 | 0.85 | 1;
+  difficulty: Difficulty;
+  guardianWish: boolean;
+  pauseOnBlur: boolean;
+  tapeWow: boolean;
+  touchSensitivity: number; // 1.0..2.0
   language: LanguagePref;
 }
 
+const isTouchDevice = (): boolean => {
+  try {
+    return globalThis.matchMedia?.('(pointer: coarse)').matches ?? false;
+  } catch {
+    return false;
+  }
+};
+
 export const DEFAULT_SETTINGS: Settings = {
-  musicVolume: 0.7,
-  sfxVolume: 0.6,
-  crtFilter: true,
-  glow: true,
-  reducedMotion: false,
+  masterVolume: 0.85,
+  musicVolume: 0.75,
+  sfxVolume: 0.7,
+  tapeDeck: isTouchDevice() ? 'off' : 'soft',
+  reducedMotion: 'auto',
+  bulletHue: 'rose',
+  hitbox: 'listen',
   autoFire: false,
-  showHitbox: false,
+  levelUpTiming: 'breather',
+  gameSpeed: 1,
+  difficulty: 'lofi',
+  guardianWish: false,
+  pauseOnBlur: true,
+  tapeWow: true,
+  touchSensitivity: 1.25,
   language: 'auto',
 };
 
@@ -38,14 +64,6 @@ class SettingsStore extends TypedEmitter<SettingsEvents> {
   constructor() {
     super();
     this.data = loadJson<Settings>('settings', { ...DEFAULT_SETTINGS });
-    // Respect the OS-level preference on first run.
-    try {
-      if (!globalThis.localStorage?.getItem('cozy-shmup:settings') && globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
-        this.data.reducedMotion = true;
-      }
-    } catch {
-      /* ignore */
-    }
   }
 
   get all(): Readonly<Settings> {
@@ -71,3 +89,15 @@ class SettingsStore extends TypedEmitter<SettingsEvents> {
 }
 
 export const settings = new SettingsStore();
+
+/** Effective reduced-motion flag (auto follows the OS preference). */
+export function reducedMotion(): boolean {
+  const v = settings.get('reducedMotion');
+  if (v === 'on') return true;
+  if (v === 'off') return false;
+  try {
+    return globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+  } catch {
+    return false;
+  }
+}

@@ -121,3 +121,67 @@ export function pixelCircle(ctx: CanvasRenderingContext2D, cx: number, cy: numbe
     ctx.fillRect(Math.round(cx - half), Math.round(cy + y), half * 2 + 1, 1);
   }
 }
+
+/**
+ * Creates a horizontal strip texture with `frames` frames of frameW×frameH and registers numbered
+ * frames 0..n-1 (usable by Sprites / animations). `draw` paints frame i with its origin at (ox, 0).
+ */
+export function framedTexture(
+  scene: Phaser.Scene,
+  key: string,
+  frameW: number,
+  frameH: number,
+  frames: number,
+  draw: (ctx: CanvasRenderingContext2D, frame: number, ox: number) => void,
+): void {
+  const tex = replaceCanvas(scene, key, frameW * frames, frameH);
+  const ctx = tex.getContext();
+  ctx.imageSmoothingEnabled = false;
+  for (let i = 0; i < frames; i++) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(i * frameW, 0, frameW, frameH);
+    ctx.clip();
+    draw(ctx, i, i * frameW);
+    ctx.restore();
+    tex.add(i, 0, i * frameW, 0, frameW, frameH);
+  }
+  tex.refresh();
+}
+
+/** Deterministic tiny PRNG for art generation (independent of gameplay RNG). */
+export function artRng(seed: number): () => number {
+  let s = seed >>> 0 || 1;
+  return () => {
+    s = (Math.imul(s ^ (s >>> 15), 0x2c1b3c6d) + 0x9e3779b9) >>> 0;
+    s ^= s >>> 13;
+    return (s >>> 0) / 4294967296;
+  };
+}
+
+/** Pixel line (Bresenham) — crisp 1px strokes for scribbles and constellation threads. */
+export function pixelLine(ctx: CanvasRenderingContext2D, x0: number, y0: number, x1: number, y1: number, color: string): void {
+  ctx.fillStyle = color;
+  let x = Math.round(x0);
+  let y = Math.round(y0);
+  const tx = Math.round(x1);
+  const ty = Math.round(y1);
+  const dx = Math.abs(tx - x);
+  const dy = -Math.abs(ty - y);
+  const sx = x < tx ? 1 : -1;
+  const sy = y < ty ? 1 : -1;
+  let err = dx + dy;
+  for (let guard = 0; guard < 2048; guard++) {
+    ctx.fillRect(x, y, 1, 1);
+    if (x === tx && y === ty) break;
+    const e2 = 2 * err;
+    if (e2 >= dy) {
+      err += dy;
+      x += sx;
+    }
+    if (e2 <= dx) {
+      err += dx;
+      y += sy;
+    }
+  }
+}

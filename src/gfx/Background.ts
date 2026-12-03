@@ -1,6 +1,6 @@
 import Phaser from 'phaser';
 import { DEPTH, GAME_H, GAME_W } from '../config';
-import { settings } from '../core/settings';
+import { reducedMotion } from '../core/settings';
 import { audio } from '../audio/AudioDirector';
 import { canvasTexture, starPath } from './pixelart';
 
@@ -126,7 +126,7 @@ export class Background {
   }
 
   private onBeat(beat: number): void {
-    if (!this.twinkle || settings.get('reducedMotion') || !this.twinkle.active) return;
+    if (!this.twinkle || reducedMotion() || !this.twinkle.active) return;
     const strong = beat === 0;
     this.scene.tweens.add({
       targets: this.twinkle,
@@ -137,7 +137,7 @@ export class Background {
   }
 
   update(dt: number): void {
-    const rm = settings.get('reducedMotion') ? 0.35 : 1;
+    const rm = reducedMotion() ? 0.35 : 1;
     for (const l of this.layers) l.sprite.tilePositionY -= this.speed * l.speed * dt * rm;
     for (const h of this.haze) {
       h.y += this.speed * (h.getData('drift') as number) * dt * rm;

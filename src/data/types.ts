@@ -65,25 +65,35 @@ export interface EnemyDef {
 
 export interface WeaponLevel {
   damage: number;
-  /** Milliseconds between shots. */
+  /** Milliseconds between volleys (or ticks for the beam). */
   cooldown: number;
   speed: number;
-  /** Number of projectiles per shot. */
+  /** Projectiles per volley. */
   count: number;
-  /** Spread arc in degrees or spacing in px depending on pattern. */
+  /** Spread: degrees (spread/homing), px spacing (twin), amplitude (wave). */
   spread: number;
   pierce: number;
+  /** Pulse / beam width in px. */
+  width?: number;
+  /** Pulse range in px. */
+  range?: number;
+  /** Homing turn rate in degrees/s. */
+  turnDeg?: number;
+  /** Wave: second amplitude for outer notes (level 3). */
+  amp2?: number;
+  /** Bass level 3: bullets converted per pulse. */
+  convert?: number;
 }
 
-export type WeaponPattern = 'twin' | 'spread' | 'beam' | 'homing' | 'wave' | 'orbit' | 'bounce';
+export type WeaponPattern = 'twin' | 'spread' | 'beam' | 'homing' | 'wave' | 'pulse';
 
 export interface WeaponDef {
   id: string;
+  /** Badge letter ('' for the starting weapon). */
   letter: string;
   name: Bilingual;
   blurb: Bilingual;
   pattern: WeaponPattern;
-  color: number;
   texture: string;
   levels: [WeaponLevel, WeaponLevel, WeaponLevel];
 }

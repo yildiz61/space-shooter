@@ -1,139 +1,112 @@
 import Phaser from 'phaser';
-import { settings } from '../core/settings';
+import { settings, reducedMotion, type TapeDeck } from '../core/settings';
 import { GAME_H, GAME_W, DEPTH } from '../config';
 import { canvasTexture } from './pixelart';
+import { PALETTE } from '../theme/theme';
 
 /**
- * Screen treatment that sells the "lofi tape" look without stealing attention:
- *  - soft bloom on bright things (camera filter, toggle: settings.glow)
- *  - warm vignette (camera filter, toggle: settings.crtFilter)
- *  - faint scanlines + slowly drifting film grain overlays (toggle: settings.crtFilter)
- * Everything is subtle by default; reduced motion freezes the grain.
+ * "TapeDeck" screen treatment (DESIGN.md §2). Presets:
+ *   off    — nothing (mobile default)
+ *   soft   — warm tone (sepia .06 / sat −.06), vignette .20, grain 2 %         (desktop default)
+ *   arcade — warm tone (.08 / −.08), vignette .30, grain 4 %, scanlines 8 %, bloom .35 @ .78, gentle wobble
+ * Scanlines are a CSS overlay at device resolution (no moiré). Reduced motion freezes grain and wobble.
  */
-export interface PostFxOptions {
-  vignetteColor?: number;
-  vignetteStrength?: number;
-  bloomThreshold?: number;
-  bloomAmount?: number;
-  scanlineAlpha?: number;
-  grainAlpha?: number;
-}
+const PRESETS: Record<TapeDeck, { sepia: number; sat: number; vignette: number; grain: number; scan: number; bloom: number; wobble: boolean }> = {
+  off: { sepia: 0, sat: 0, vignette: 0, grain: 0, scan: 0, bloom: 0, wobble: false },
+  soft: { sepia: 0.06, sat: -0.06, vignette: 0.2, grain: 0.02, scan: 0, bloom: 0, wobble: false },
+  arcade: { sepia: 0.08, sat: -0.08, vignette: 0.3, grain: 0.04, scan: 0.08, bloom: 0.35, wobble: true },
+};
 
 export class PostFx {
   private scene: Phaser.Scene;
   private bloom: Phaser.Types.Actions.AddEffectBloomReturn | null = null;
   private vignette: Phaser.Filters.Vignette | null = null;
-  private scan: Phaser.GameObjects.TileSprite | null = null;
+  private warm: Phaser.Filters.ColorMatrix | null = null;
   private grain: Phaser.GameObjects.TileSprite | null = null;
   private off: () => void;
-  private opts: Required<PostFxOptions>;
+  private frame = 0;
+  private wobble = false;
 
-  constructor(scene: Phaser.Scene, opts: PostFxOptions = {}) {
+  constructor(scene: Phaser.Scene) {
     this.scene = scene;
-    this.opts = {
-      vignetteColor: opts.vignetteColor ?? 0x0b0614,
-      vignetteStrength: opts.vignetteStrength ?? 0.35,
-      bloomThreshold: opts.bloomThreshold ?? 0.62,
-      bloomAmount: opts.bloomAmount ?? 0.55,
-      scanlineAlpha: opts.scanlineAlpha ?? 0.07,
-      grainAlpha: opts.grainAlpha ?? 0.05,
-    };
     PostFx.ensureTextures(scene);
     this.apply();
     this.off = settings.on('change', ({ key }) => {
-      if (key === 'crtFilter' || key === 'glow' || key === 'reducedMotion') this.apply();
+      if (key === 'tapeDeck' || key === 'reducedMotion') this.apply();
     });
-    scene.events.once(Phaser.Scenes.Events.SHUTDOWN, () => this.destroy());
     scene.events.on(Phaser.Scenes.Events.UPDATE, this.update, this);
+    scene.events.once(Phaser.Scenes.Events.SHUTDOWN, () => this.destroy());
   }
 
   static ensureTextures(scene: Phaser.Scene): void {
-    if (!scene.textures.exists('fx_scanlines')) {
-      canvasTexture(scene, 'fx_scanlines', 4, 4, (ctx) => {
-        ctx.fillStyle = 'rgba(0,0,0,1)';
-        ctx.fillRect(0, 2, 4, 1);
-        ctx.fillStyle = 'rgba(0,0,0,0.5)';
-        ctx.fillRect(0, 3, 4, 1);
-      });
-    }
-    if (!scene.textures.exists('fx_grain')) {
-      canvasTexture(scene, 'fx_grain', 128, 128, (ctx, w, h) => {
-        const img = ctx.createImageData(w, h);
-        for (let i = 0; i < img.data.length; i += 4) {
-          const v = Math.random() * 255;
-          img.data[i] = v;
-          img.data[i + 1] = v;
-          img.data[i + 2] = v;
-          img.data[i + 3] = Math.random() < 0.5 ? 255 : 0;
-        }
-        ctx.putImageData(img, 0, 0);
-      });
-    }
+    if (scene.textures.exists('fx_grain')) return;
+    canvasTexture(scene, 'fx_grain', 128, 128, (ctx, w, h) => {
+      const img = ctx.createImageData(w, h);
+      for (let i = 0; i < img.data.length; i += 4) {
+        const v = 200 + Math.random() * 55;
+        img.data[i] = v;
+        img.data[i + 1] = v * 0.94;
+        img.data[i + 2] = v * 0.86;
+        img.data[i + 3] = Math.random() < 0.45 ? 255 : 0;
+      }
+      ctx.putImageData(img, 0, 0);
+    });
+  }
+
+  private clear(): void {
+    const cam = this.scene.cameras.main;
+    if (this.bloom) cam.filters.external.remove(this.bloom.parallelFilters);
+    if (this.vignette) cam.filters.external.remove(this.vignette);
+    if (this.warm) cam.filters.external.remove(this.warm);
+    this.bloom = null;
+    this.vignette = null;
+    this.warm = null;
+    this.grain?.destroy();
+    this.grain = null;
   }
 
   private apply(): void {
+    this.clear();
+    const p = PRESETS[settings.get('tapeDeck')];
     const cam = this.scene.cameras.main;
-    const crt = settings.get('crtFilter');
-    const glow = settings.get('glow');
-
-    if (glow && !this.bloom) {
-      try {
-        this.bloom = Phaser.Actions.AddEffectBloom(cam, {
-          threshold: this.opts.bloomThreshold,
-          blurRadius: 2,
-          blurSteps: 4,
-          blurQuality: 0,
-          blendAmount: this.opts.bloomAmount,
-        })[0];
-      } catch {
-        this.bloom = null; // WebGL filters unavailable (e.g. canvas fallback)
+    try {
+      if (p.sepia > 0) {
+        this.warm = cam.filters.external.addColorMatrix();
+        this.warm.colorMatrix.sepia();
+        this.warm.colorMatrix.alpha = p.sepia * 3; // blend toward sepia (subtle)
+        this.warm.colorMatrix.saturate(p.sat, true);
       }
-    } else if (!glow && this.bloom) {
-      cam.filters.external.remove(this.bloom.parallelFilters);
-      this.bloom = null;
-    }
-
-    if (crt && !this.vignette) {
-      try {
-        this.vignette = cam.filters.external.addVignette(0.5, 0.5, 0.85, this.opts.vignetteStrength, this.opts.vignetteColor);
-      } catch {
-        this.vignette = null;
+      if (p.bloom > 0) {
+        this.bloom = Phaser.Actions.AddEffectBloom(cam, { threshold: 0.78, blurRadius: 2, blurSteps: 3, blurQuality: 0, blendAmount: p.bloom })[0];
       }
-    } else if (!crt && this.vignette) {
-      cam.filters.external.remove(this.vignette);
-      this.vignette = null;
+      if (p.vignette > 0) {
+        this.vignette = cam.filters.external.addVignette(0.5, 0.5, 0.9, p.vignette, PALETTE.ink);
+      }
+    } catch {
+      /* filters unavailable — the game still looks fine without them */
     }
-
-    if (crt && !this.scan) {
-      this.scan = this.scene.add
-        .tileSprite(0, 0, GAME_W, GAME_H, 'fx_scanlines')
-        .setOrigin(0)
-        .setScrollFactor(0)
-        .setDepth(DEPTH.OVERLAY + 50)
-        .setAlpha(this.opts.scanlineAlpha);
+    if (p.grain > 0) {
       this.grain = this.scene.add
         .tileSprite(0, 0, GAME_W, GAME_H, 'fx_grain')
         .setOrigin(0)
         .setScrollFactor(0)
-        .setDepth(DEPTH.OVERLAY + 51)
-        .setAlpha(this.opts.grainAlpha)
+        .setDepth(DEPTH.OVERLAY + 50)
+        .setAlpha(p.grain * 2.5)
         .setBlendMode(Phaser.BlendModes.SCREEN);
-    } else if (!crt && this.scan) {
-      this.scan.destroy();
-      this.grain?.destroy();
-      this.scan = null;
-      this.grain = null;
     }
+    this.wobble = p.wobble;
+    document.getElementById('game')?.classList.toggle('scanlines', p.scan > 0);
   }
 
-  private frame = 0;
-  private update(): void {
-    if (!this.grain || settings.get('reducedMotion')) return;
-    // Re-roll grain offset at ~12 fps: film-like, not jittery.
-    if (++this.frame % 5 === 0) {
+  private update(time: number): void {
+    const rm = reducedMotion();
+    if (this.grain && !rm && ++this.frame % 5 === 0) {
+      // re-roll grain at ~12 fps: film-like, not jittery
       this.grain.tilePositionX = Math.floor(Math.random() * 128);
       this.grain.tilePositionY = Math.floor(Math.random() * 128);
     }
+    const cam = this.scene.cameras.main;
+    if (this.wobble && !rm) cam.setScroll(0, Math.sin((time / 1000) * Math.PI * 2 * 0.25) * 0.5);
   }
 
   destroy(): void {

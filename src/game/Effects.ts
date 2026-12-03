@@ -1,6 +1,6 @@
 import Phaser from 'phaser';
 import { DEPTH, LIMITS } from '../config';
-import { settings } from '../core/settings';
+import { reducedMotion } from '../core/settings';
 
 /**
  * Budgeted, gentle visual effects. All particle emitters share LIMITS.MAX_PARTICLES via maxAliveParticles,
@@ -81,7 +81,7 @@ export class Effects {
   /** Gentle full-screen wash (rate-limited, capped alpha, disabled with reduced motion). */
   flash(color: number, alpha = 0.18, durationMs = 450): void {
     const now = this.scene.time.now;
-    if (settings.get('reducedMotion')) return;
+    if (reducedMotion()) return;
     if (now - this.lastFlash < LIMITS.FLASH_MIN_GAP_MS) return;
     this.lastFlash = now;
     this.flashRect.setFillStyle(color, 1).setAlpha(Math.min(alpha, LIMITS.FLASH_MAX_ALPHA));
@@ -90,7 +90,7 @@ export class Effects {
 
   /** Tiny camera shake, capped; none with reduced motion. */
   shake(intensity = 0.002, durationMs = 160): void {
-    if (settings.get('reducedMotion')) return;
+    if (reducedMotion()) return;
     this.scene.cameras.main.shake(durationMs, Math.min(intensity, LIMITS.SHAKE_MAX));
   }
 
