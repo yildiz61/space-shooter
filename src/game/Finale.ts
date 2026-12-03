@@ -16,6 +16,11 @@ import { reducedMotion } from '../core/settings';
 /** The finale's stage boss (DESIGN.md §8) and the stage that wears the snow static (§10). */
 export const FINALE_BOSS_ID = 'sleepless_sky';
 export const SNOW_STAGE_ID = 'b2_three_am';
+/**
+ * The colour the finale hands over to the SignOff scene through (fade out here, fade in there): a muted
+ * dusk rose as bright as the dawn on both sides (luma ≈ 0.38), so the morning never dips to black (§11).
+ */
+export const DAWN_HANDOFF_RGB = [118, 86, 95] as const;
 
 /** Centres of the boxes where SkyMap.drawEarned hangs earlier constellations: each helper lights up there first. */
 const EARNED_HOME = [

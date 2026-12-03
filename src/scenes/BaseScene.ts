@@ -10,19 +10,14 @@ export abstract class BaseScene extends Phaser.Scene {
     this.inputCtl = new InputController(this);
   }
 
-  /** Gentle fade-in (instant with reduced motion). */
-  protected fadeIn(ms = 450): void {
-    if (reducedMotion()) return;
-    this.cameras.main.fadeIn(ms, 11, 6, 20);
+  /** Gentle fade-in (with reduced motion a 300 ms cross-fade: §3 replaces motion, not the transition). */
+  protected fadeIn(ms = 450, rgb: readonly [number, number, number] = [11, 6, 20]): void {
+    this.cameras.main.fadeIn(reducedMotion() ? 300 : ms, rgb[0], rgb[1], rgb[2]);
   }
 
-  /** Fades out, then runs `next` (scene switch etc.). */
+  /** Fades out, then runs `next` (scene switch etc.); never longer than 300 ms with reduced motion. */
   protected fadeTo(next: () => void, ms = 380): void {
-    if (reducedMotion()) {
-      next();
-      return;
-    }
-    this.cameras.main.fadeOut(ms, 11, 6, 20);
+    this.cameras.main.fadeOut(reducedMotion() ? Math.min(ms, 300) : ms, 11, 6, 20);
     this.cameras.main.once(Phaser.Cameras.Scene2D.Events.FADE_OUT_COMPLETE, () => next());
   }
 }

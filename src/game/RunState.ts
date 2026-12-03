@@ -38,6 +38,10 @@ export interface ResumeData {
   failsAtCheckpoint: number;
   difficulty: Difficulty;
   constellationMask?: number;
+  /** Constellations earned earlier in this run (finale helpers, the stage sky). */
+  earned?: { id: string; gold: boolean }[];
+  /** Level-ups still waiting for their Listener Mail. */
+  pendingLevelUps?: number;
 }
 
 export type MailCard = { kind: 'perk'; id: string } | { kind: 'tea' } | { kind: 'shower' };
@@ -76,6 +80,10 @@ export class RunState {
   /** Earned boss constellations this run (for the finale's helping starlight). */
   earned: { id: string; gold: boolean }[] = [];
   unlocks = new Set<string>();
+  /** Fractional starlight carried between pickups (the harmony multiplier is never rounded away). */
+  private slFrac = 0;
+  /** Restored from an older resume slot without `earned`: the scene rebuilds it from the sky record. */
+  earnedUnknown = false;
 
   constructor(difficulty: Difficulty = 'lofi') {
     this.reset(difficulty);
@@ -103,6 +111,8 @@ export class RunState {
     this.failsAtCheckpoint = 0;
     this.checkpoint = null;
     this.earned = [];
+    this.earnedUnknown = false;
+    this.slFrac = 0;
   }
 
   // ---------------------------------------------------------------- perks → stats
@@ -174,7 +184,10 @@ export class RunState {
 
   /** Adds starlight (= XP) and feeds the lullaby meter. Level-ups are queued for a breather. */
   addStarlight(amount: number): StarlightResult {
-    const v = Math.max(0, Math.round(amount));
+    // ×1.25 on a single stardust must not round away (nor ×1.5 round up to double): carry the fraction
+    this.slFrac += Math.max(0, Number.isFinite(amount) ? amount : 0);
+    const v = Math.floor(this.slFrac + 1e-9);
+    this.slFrac = Math.max(0, this.slFrac - v);
     this.starlightTotal += v;
     this.xp += v;
     let levelsGained = 0;
@@ -321,14 +334,19 @@ export class RunState {
     if (!same) this.failsAtCheckpoint = 0;
   }
 
+  /** "A softer night?" is offered at the 2nd tape end at the same checkpoint (§9), before rewind() counts it. */
+  get offerSofter(): boolean {
+    return this.failsAtCheckpoint >= 1 && !this.softerNight;
+  }
+
   /** Restores a run from the save's resume slot ("Weiterhören / Resume Tape"). */
   restore(r: ResumeData, stageIndex: number): void {
     this.reset(r.difficulty);
     this.stageIndex = stageIndex;
     this.level = Math.max(1, r.level);
     this.xp = Math.max(0, r.xp);
-    this.perks = { ...r.perks };
-    for (const id of Object.keys(r.perks)) this.seenPerks.add(id);
+    this.perks = { ...(r.perks ?? {}) };
+    for (const id of Object.keys(this.perks)) this.seenPerks.add(id);
     this.weapon = WEAPONS[r.weapon] ? r.weapon : 'hum';
     this.weaponLevel = r.weaponLevel;
     this.maxSignal = r.maxSignal;
@@ -338,6 +356,9 @@ export class RunState {
     this.rerollsLeft = r.rerollsLeft;
     this.constellationMask = r.constellationMask ?? 0;
     this.firstMixtapeDone = true;
+    this.earned = Array.isArray(r.earned) ? r.earned.filter((e) => e && typeof e.id === 'string').map((e) => ({ id: e.id, gold: !!e.gold })) : [];
+    this.earnedUnknown = !Array.isArray(r.earned) && stageIndex > 0;
+    this.pendingLevelUps = Math.max(0, Math.floor(r.pendingLevelUps ?? 0));
     this.saveCheckpoint(r.checkpoint);
     this.failsAtCheckpoint = r.failsAtCheckpoint;
   }
@@ -353,7 +374,7 @@ export class RunState {
     this.lullabyMeter = c.lullabyMeter;
     this.constellationMask = c.constellationMask;
     this.stageIndex = c.stageIndex;
-    this.pendingLevelUps = 0;
+    // level, XP and perks stay (§9): queued level-ups keep their Listener Mail for the next breather
     this.failsAtCheckpoint++;
     return c;
   }

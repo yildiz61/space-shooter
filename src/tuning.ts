@@ -134,3 +134,14 @@ export function xpTotal(level: number): number {
   for (let k = 1; k < level; k++) t += xpToNext(k);
   return t;
 }
+
+/**
+ * Stardust drops scale with the stage like enemy HP: × (1 + 0.25 · index) (DESIGN.md §7). The extra
+ * value comes as whole stars where it can, so later stages are richer without more pickups on screen.
+ */
+export function stageDrop(dust: number, stageIndex: number): { dust: number; stars: number } {
+  const total = Math.round(dust * (1 + TUNING.enemyHpPerStage * stageIndex));
+  const star = TUNING.stars.values.star;
+  const stars = Math.floor(Math.max(0, total - dust) / star);
+  return { dust: total - stars * star, stars };
+}

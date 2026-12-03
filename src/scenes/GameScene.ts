@@ -1,12 +1,12 @@
 import Phaser from 'phaser';
 import { BaseScene } from './BaseScene';
 import { DEPTH, GAME_H, GAME_W, LIMITS, PLAY } from '../config';
-import { TUNING } from '../tuning';
+import { TUNING, stageDrop } from '../tuning';
 import { Rng } from '../core/rng';
 import { settings, reducedMotion } from '../core/settings';
-import { bus } from '../core/bus';
+import { bus, listen } from '../core/bus';
 import { t, tr } from '../core/i18n';
-import { save } from '../core/save';
+import { save, type ConstellationId } from '../core/save';
 import { audio } from '../audio/AudioDirector';
 import { run, type Checkpoint, type MailCard } from '../game/RunState';
 import { Player } from '../game/Player';
@@ -19,7 +19,7 @@ import { GiftSystem } from '../game/Gifts';
 import { Boss } from '../game/Boss';
 import { StageDirector, type Section } from '../game/StageDirector';
 import { Effects } from '../game/Effects';
-import { Finale, FINALE_BOSS_ID, SNOW_STAGE_ID } from '../game/Finale';
+import { Finale, DAWN_HANDOFF_RGB, FINALE_BOSS_ID, SNOW_STAGE_ID } from '../game/Finale';
 import { Background } from '../gfx/Background';
 import { PostFx } from '../gfx/postfx';
 import { ENEMIES } from '../data/enemies';
@@ -32,6 +32,7 @@ import { PALETTE, hex, textStyle } from '../theme/theme';
 import { showStageCard } from '../ui/StageCard';
 import { showPostcard } from '../ui/Postcard';
 import { showCassetteFlip } from '../ui/CassetteFlip';
+import { inputDevice } from '../ui/device';
 
 export interface GameSceneData {
   /** Start a brand-new run (resets RunState). */
@@ -41,6 +42,8 @@ export interface GameSceneData {
   checkpoint?: Checkpoint;
   /** Debug/test: start the new run on this stage index (used by #s<n> boot hashes). */
   stage?: number;
+  /** Reach 3 mixtape start: weapon id wave | chorus | echo (DESIGN.md §9). */
+  startWeapon?: string;
 }
 
 /** Mixtape hit radius: the 20×14 cassette plus its paper wings (forgiving: it crosses at 42 px/s). */
@@ -94,6 +97,10 @@ export class GameScene extends BaseScene {
   /** B2 finale (constellation helpers, nodding off, dawn); null on every other stage. */
   private finale: Finale | null = null;
   private signedOff = false;
+  /** endStage arrived during the level-up wind-down: the postcard follows the mail. */
+  private endAfterMail = false;
+  /** Focus was lost during the postcard / cassette flip: the next stage opens with a tea break. */
+  private pausePending = false;
 
   constructor() {
     super('Game');
@@ -102,6 +109,15 @@ export class GameScene extends BaseScene {
   create(data: GameSceneData = {}): void {
     this.initBase();
     this.inputCtl.touchSensitivity = 1;
+    this.inputCtl.onAutoFireToggle = (on) => {
+      // the same key turns the postcard / cassette flip and leaves Tape's End: no "Fire off" there
+      // (the next stage or rewind starts a fresh controller that fires again anyway)
+      if (this.mode !== 'play' && this.mode !== 'mail') return;
+      audio.sfx('tune');
+      // quiet feedback, only when firing stops (the ship's shots already show it is back on)
+      if (!on) bus.emit('message', { text: tr({ de: 'Feuer aus', en: 'Fire off' }), ms: 2000 });
+    };
+    // the scene object outlives restarts: every per-stage field starts fresh here
     this.mode = 'play';
     this.boss = null;
     this.lullaby = null;
@@ -110,19 +126,50 @@ export class GameScene extends BaseScene {
     this.timeScale = 1;
     this.freedCount = 0;
     this.stageStarlight = 0;
+    this.littleMoon = null;
+    this.aura = null;
+    this.now = 0;
+    this.moonCharge = 0;
+    this.moonAngle = 0;
+    this.lullabyCooldown = 0;
+    this.levelWaitT = 0;
+    this.hitstopT = 0;
+    this.lastHitstop = -1;
+    this.quietT = 0;
+    this.calmSecT = 0;
+    this.calmCountThisSec = 0;
+    this.clockT = 0;
+    this.bossHpT = 0;
+    this.touchListen = false;
+    this.endAfterMail = false;
+    // a pause asked for during the postcard carries over into the next stage only
+    this.pausePending = this.pausePending && !!data.fresh && !data.newRun;
 
     if (data.newRun) {
       run.reset(settings.get('difficulty'));
+      // reach 3 (§9): the chosen mixtape is already in the deck, level 1, and the first-mixtape lead is skipped
+      if (data.startWeapon && data.startWeapon !== 'hum' && WEAPONS[data.startWeapon]) {
+        run.weapon = data.startWeapon;
+        run.weaponLevel = 1;
+        run.firstMixtapeDone = true;
+      }
       run.unlocks = new Set(save.data.meta.unlocks);
       if (data.stage !== undefined) run.stageIndex = Phaser.Math.Clamp(data.stage, 0, STAGES.length - 1);
       data.fresh = true;
     }
-    if (data.fresh) {
-      run.beginStage(run.stageIndex);
-      run.saveCheckpoint('start');
-    }
+    if (data.fresh) run.beginStage(run.stageIndex);
     const checkpoint = data.checkpoint ?? 'start';
     this.stage = STAGES[run.stageIndex] ?? STAGES[0];
+    // §9: the stage start is a checkpoint too, and every checkpoint is saved (a new run replaces an old slot)
+    if (data.fresh) this.checkpoint('start');
+    if (run.earnedUnknown) {
+      // an older resume slot without the run's constellations: the stages before this one were cleared
+      run.earned = STAGES.slice(0, run.stageIndex).map((s) => {
+        const rec = save.data.sky.constellations[s.constellation.id as ConstellationId];
+        return { id: s.constellation.id, gold: rec?.gold ?? false };
+      });
+      run.earnedUnknown = false;
+    }
     this.rng = new Rng(0x51a6e + this.stage.index * 977 + (checkpoint === 'start' ? 0 : checkpoint === 'midboss' ? 31 : 67));
 
     // ---------------------------------------------------------------- systems
@@ -141,6 +188,8 @@ export class GameScene extends BaseScene {
       countMul: run.softerNight ? 0.75 : 1,
     };
     this.bullets.onConvert = (x, y) => this.stars.dustAt(x, y);
+    this.bullets.safeFrom = () => this.player;
+    this.bullets.telegraphMul = diff.telegraphMul;
 
     this.enemies = new EnemyManager(this, this.bullets, { onCalmed: (e, bonus) => this.onEnemyCalmed(e, bonus), playerPos: () => this.player }, this.rng);
     this.enemies.stageIndex = st.index;
@@ -182,12 +231,13 @@ export class GameScene extends BaseScene {
     this.gifts.hitsToOpen = run.mixtapeHits;
     this.gifts.firstOfRun = !run.firstMixtapeDone;
 
-    const skin = save.has('livery_cream') && settings.get('difficulty') !== 'nightshift' ? 'ship' : 'ship';
+    const livery = settings.get('livery');
+    const skin = livery === 'cream' && save.has('livery_cream') ? 'ship_cream' : livery === 'deep' && save.has('livery_deep') ? 'ship_deep' : 'ship';
     this.player = new Player(this, GAME_W / 2, TUNING.player.startY, skin);
     this.player.hitRadius = run.hitboxRadius;
     this.player.alwaysShowHitbox = run.rank('paper_moon') > 0;
     this.player.setConeSize(run.coneLength, run.coneHalfAngle);
-    this.player.grantInvulnerability(0, 1500);
+    this.player.grantInvulnerability(this.now, 1500);
 
     this.effects = new Effects(this, { puff: 'fx_puff', spark: 'fx_spark', ring: 'fx_ring' });
     new PostFx(this);
@@ -219,7 +269,11 @@ export class GameScene extends BaseScene {
       st,
       {
         spawn: (req) => this.trySpawn(req.enemy, req.x, req.y, req.dir),
-        message: (text) => bus.emit('message', { text: tr(text) }),
+        // in-game hints follow the device in use (§12): the last one touched, else a finger seen, a pad connected, the keyboard
+        message: (text, v) => {
+          const d = inputDevice(this);
+          bus.emit('message', { text: tr((d === 'touch' ? v?.touch : d === 'pad' ? v?.pad : undefined) ?? text) });
+        },
         tea: () => this.gifts.dropTea(this.rng.range(80, GAME_W - 80), 60),
         mixtape: () => {
           this.gifts.spawnMixtape();
@@ -240,8 +294,15 @@ export class GameScene extends BaseScene {
     this.director.countMul = run.softerNight ? 0.75 : 1;
 
     // ---------------------------------------------------------------- HUD + audio
+    // the HUD starts (or restarts) on the next step, after this create: push the full state again as
+    // soon as it listens, or it keeps its defaults (signal 3/3, LV 1 …) until each value changes
+    const hud = this.scene.get('Hud');
+    hud.events.once(Phaser.Scenes.Events.CREATE, () => {
+      if (this.scene.isActive() || this.scene.isPaused()) this.pushHud(true);
+    });
+    listen(this, 'hud:refresh', () => this.pushHud(true));
     if (!this.scene.isActive('Hud')) this.scene.launch('Hud');
-    else this.scene.get('Hud').scene.restart();
+    else hud.scene.restart();
     this.scene.bringToTop('Hud');
     audio.setMelody(st.melody.root, st.melody.scale, st.melody.degrees);
     audio.playSongById(checkpoint === 'boss' ? st.bossSong : st.song);
@@ -278,7 +339,15 @@ export class GameScene extends BaseScene {
   override update(_time: number, deltaMs: number): void {
     if (this.mode === 'mail' || this.mode === 'tapeEnd') return;
     this.inputCtl.update();
-    if (this.inputCtl.consumePause() && this.mode === 'play') {
+    if (this.inputCtl.consumePause()) {
+      // during the postcard / cassette flip Esc just turns the card (it is its back key), but a lost
+      // focus (§11 "Pause bei Fokusverlust") opens the tea break as soon as the next stage begins
+      if (this.mode !== 'stageEnd') this.pausePending = true;
+      else if (!this.finale && (document.hidden || !document.hasFocus())) this.pausePending = true;
+    }
+    // (a pause carried over from the postcard waits for the fade-in, so the new stage shows behind the cup)
+    if (this.pausePending && this.mode === 'play' && !this.cameras.main.fadeEffect.isRunning) {
+      this.pausePending = false;
       this.openTeaBreak();
       return;
     }
@@ -388,7 +457,8 @@ export class GameScene extends BaseScene {
     const y = this.rng.range(90, 220);
     // 1 s before: a soft "ding" and a rounded arrow at the edge
     audio.sfx('wishling');
-    const arrow = this.add.image(fromLeft ? 10 : GAME_W - 10, y, 'icon_play').setDepth(DEPTH.HUD - 1).setTint(PALETTE.starGold).setAlpha(0.8);
+    // a UI hint, not a pickup: cream like the shooting star's dotted path (starGold is for stars only, §2)
+    const arrow = this.add.image(fromLeft ? 10 : GAME_W - 10, y, 'icon_play').setDepth(DEPTH.HUD - 1).setTint(PALETTE.cream).setAlpha(0.6);
     if (!fromLeft) arrow.setFlipX(true);
     this.time.delayedCall(1000, () => {
       arrow.destroy();
@@ -446,6 +516,7 @@ export class GameScene extends BaseScene {
         onGone: (b) => this.onBossGone(b),
       }, { leaveAfter: leave });
       this.boss.baseRate = this.enemies.fireRateMul;
+      this.boss.telegraphMul = this.enemies.telegraphMul;
       bus.emit('boss:show', { name: tr(def.name), mid });
       bus.emit('boss:hp', { frac: 1 });
     });
@@ -460,14 +531,18 @@ export class GameScene extends BaseScene {
       this.stars.release(b.x, b.y, 0, TUNING.boss.midBossStars, 1, false, 4);
       if (run.signal < run.maxSignal) this.gifts.dropTea(b.x, b.y + 10);
       const midId = b.def.id as keyof typeof save.data.sky.midStars;
-      if (midId in save.data.sky.midStars) save.data.sky.midStars[midId] = true;
+      if (midId in save.data.sky.midStars) {
+        save.data.sky.midStars[midId] = true;
+        save.persist();
+      }
     } else {
       // star rain (auto-collected) + the wish star (node 6)
       this.time.delayedCall(1200, () => {
         this.stars.rain(b.x, b.y, TUNING.boss.stageBossStars, TUNING.boss.stageBossStarlight / TUNING.boss.stageBossStars);
         this.stars.release(b.x, b.y, 0, 0, 1, true, 5);
       });
-      this.effects.shake(0.003, 200);
+      // §11: no shaking camera unless "Gentle sway" is on (then ≤ 0.004 for 200 ms)
+      if (settings.get('sway')) this.effects.shake(LIMITS.SHAKE_MAX, LIMITS.SHAKE_MS);
     }
   }
 
@@ -516,6 +591,8 @@ export class GameScene extends BaseScene {
       failsAtCheckpoint: run.failsAtCheckpoint,
       difficulty: run.difficulty,
       constellationMask: run.constellationMask,
+      earned: run.earned.map((e) => ({ ...e })),
+      pendingLevelUps: run.pendingLevelUps,
     };
     save.persist();
   }
@@ -608,9 +685,8 @@ export class GameScene extends BaseScene {
 
   private onPlayerHit(): void {
     const p = this.player;
-    // guardian wish: an automatic lullaby instead of the hit
-    const guardian = settings.get('guardianWish') || run.difficulty === 'cozy';
-    if (guardian && run.lullabies > 0 && !this.lullaby) {
+    // guardian wish: an automatic lullaby instead of the hit (an option; Cozy switches it on by default)
+    if (settings.get('guardianWish') && run.lullabies > 0 && !this.lullaby) {
       this.castLullaby();
       return;
     }
@@ -631,11 +707,12 @@ export class GameScene extends BaseScene {
     const { x, y } = e.spr;
     if (this.snowHoles) this.bg.punchHole(x, y);
     const node = this.wishNodes.get(e.id);
+    const drop = this.scaledDust(e.def.dust);
     if (e.def.wishling) {
-      this.stars.release(x, y, e.def.dust, 0, 1, false, node ?? -1);
+      this.stars.release(x, y, drop.dust, drop.stars, 1, false, node ?? -1);
       this.wishNodes.delete(e.id);
     } else {
-      this.stars.release(x, y, e.def.dust, (e.def.starDrop && !e.def.segments ? e.def.starDrop : 0) + bonus);
+      this.stars.release(x, y, drop.dust, drop.stars + (e.def.starDrop && !e.def.segments ? e.def.starDrop : 0) + bonus);
     }
     if (this.calmCountThisSec++ < 8) audio.sfx('calm');
     if (!reducedMotion()) this.effects.poof(x, y, PALETTE.staticLilac, 1);
@@ -644,6 +721,11 @@ export class GameScene extends BaseScene {
       this.lastHitstop = this.now;
       this.hitstopT = LIMITS.HITSTOP_MS / 1000;
     }
+  }
+
+  /** Stardust drops scale with the stage like enemy HP (§7), the extra as whole stars: see stageDrop. */
+  private scaledDust(dust: number): { dust: number; stars: number } {
+    return stageDrop(dust, this.stage.index);
   }
 
   private onStarCollected(info: CollectInfo): void {
@@ -795,9 +877,15 @@ export class GameScene extends BaseScene {
   /** Called by the ListenerMail scene after the chosen card was posted. */
   resumeFromMail(): void {
     this.timeScale = 1;
-    this.mode = 'play';
+    // the finale's dawn may have begun during the wind-down: it keeps its own mode
+    if (this.mode === 'mail') this.mode = 'play';
     this.player.grantInvulnerability(this.now, LIMITS.LEVELUP_GRACE_MS);
     audio.tapeStop(false);
+    if (this.endAfterMail) {
+      // the stage ended during the wind-down: the postcard starts now (its tweens run on resume)
+      this.endAfterMail = false;
+      this.endStage();
+    }
     this.scene.resume();
   }
 
@@ -823,7 +911,8 @@ export class GameScene extends BaseScene {
     this.time.delayedCall(900, () => {
       audio.tapeStop(true);
       this.scene.pause();
-      this.scene.launch('TeaBreak', { mode: 'tapeEnd', offerSofter: run.failsAtCheckpoint >= 2 && !run.softerNight });
+      // §9: "A softer night?" after the 2nd failure at the same checkpoint (rewind() counts it afterwards)
+      this.scene.launch('TeaBreak', { mode: 'tapeEnd', offerSofter: run.offerSofter });
     });
   }
 
@@ -844,6 +933,11 @@ export class GameScene extends BaseScene {
   // ================================================================== stage end
 
   private endStage(): void {
+    if (this.mode === 'mail') {
+      // a level-up wind-down is running: the mail comes first, then the postcard (resumeFromMail)
+      this.endAfterMail = true;
+      return;
+    }
     if (this.mode === 'stageEnd') return;
     this.mode = 'stageEnd';
     this.recordStage();
@@ -867,7 +961,8 @@ export class GameScene extends BaseScene {
     const rec = save.data.sky.constellations[cid];
     rec.earned = true;
     rec.gold = rec.gold || gold;
-    rec.nodes = Math.max(rec.nodes, run.litNodes());
+    // the lit nodes as a 6-bit mask (§5): missing nodes stay dimmed in the night sky
+    rec.nodes = (rec.nodes | run.constellationMask) & 63;
     save.data.sky.stagesReached = Math.max(save.data.sky.stagesReached, this.stage.index + 1);
     if (cid === 'crescent') save.unlock('little_moon');
     save.addLifetime(this.stageStarlight);
@@ -884,10 +979,15 @@ export class GameScene extends BaseScene {
     this.recordStage();
     save.data.resume = null;
     save.persist();
-    this.fadeTo(() => {
+    const go = () => {
       this.scene.stop('Hud');
       this.scene.start('SignOff', { dawn: true });
-    }, 1200);
+    };
+    // through a dusk rose as bright as the dawn, not through black; SignOff fades in from the same colour
+    // (reduced motion: the 300 ms cross-fade every scene change uses, §3)
+    const [r, g, b] = DAWN_HANDOFF_RGB;
+    this.cameras.main.fadeOut(reducedMotion() ? 300 : 1200, r, g, b);
+    this.cameras.main.once(Phaser.Cameras.Scene2D.Events.FADE_OUT_COMPLETE, go);
   }
 
   private nextStage(): void {

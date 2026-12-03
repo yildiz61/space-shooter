@@ -5,6 +5,7 @@ import type { BulletSystem, SweepBand } from './Bullets';
 import { TUNING } from '../tuning';
 import { audio } from '../audio/AudioDirector';
 import { reducedMotion } from '../core/settings';
+import { PALETTE } from '../theme/theme';
 
 /**
  * Boss runtime (DESIGN.md §8).
@@ -65,7 +66,7 @@ export interface HitZone {
   ox: number;
   oy: number;
   r: number;
-  /** Damage multiplier (weak point 2, record segments 0.3). */
+  /** Damage multiplier (weak point 2, record segments 0.6). */
   mul: number;
   enabled: boolean;
 }
@@ -112,6 +113,8 @@ export class Boss {
   drowsy = false;
   /** External rate multipliers (difficulty × softer night). */
   baseRate = 1;
+  /** Difficulty telegraph multiplier (cozy ×1.5, §9/§11); set by the scene next to baseRate. */
+  telegraphMul = 1;
   private slowT = 0;
   private threads: Thread[] = [];
   private breathT = 0;
@@ -375,7 +378,7 @@ export class Boss {
     return obj;
   }
 
-  /** Extra hit zone following a target (weak point mul 2, armoured segments 0.3). */
+  /** Extra hit zone following a target (weak point mul 2, armoured segments 0.6). */
   zone(target: { x: number; y: number }, r: number, mul = 1, ox = 0, oy = 0): HitZone {
     const z: HitZone = { target, ox, oy, r, mul, enabled: true };
     this.zones.push(z);
@@ -388,15 +391,34 @@ export class Boss {
     yield sec;
   }
 
-  /** Coral glow telegraph (≥ 0.8 s) at a target — use `yield* b.telegraph(...)`. */
-  *telegraph(target: { x: number; y: number } = this.body, ms: number = LIMITS.BOSS_TELEGRAPH_MS, scale = 1.4): Generator<BossYield, void, unknown> {
-    const dur = Math.max(LIMITS.BOSS_TELEGRAPH_MS, ms);
-    this.bullets.glow(target, dur, scale);
-    audio.sfx('telegraph');
-    yield dur / 1000;
+  /**
+   * Script seconds to wait between a telegraph of `ms` and its shot, so that the warning lasts at least
+   * max(0.8 s, ms) × telegraphMul of real time (§11, cozy ×1.5). Script time runs at `rate`, which never
+   * exceeds baseRate (drowsy and lullaby only slow it), so scaling by baseRate is enough; 1/30 s covers
+   * the scheduler carrying a frame's overshoot into the next wait (down to 30 fps).
+   */
+  leadSec(ms: number = LIMITS.BOSS_TELEGRAPH_MS): number {
+    return ((Math.max(LIMITS.BOSS_TELEGRAPH_MS, ms) * this.telegraphMul) / 1000 + 1 / 30) * this.baseRate;
   }
 
-  /** Lane telegraph (≥ 1.0 s) then `then()` — returns immediately (non-blocking). */
+  /**
+   * Boss glow telegraph drawn above the boss layer (never hidden by its own body), lasting until the
+   * shot that comes `lead` script seconds later (default `leadSec(ms)`). Returns the lead: fire after
+   * `yield lead`. Beat-locked patterns may pass a longer lead of their own.
+   */
+  glow(target: { x: number; y: number } = this.body, ms: number = LIMITS.BOSS_TELEGRAPH_MS, scale = 1.4, lead: number = this.leadSec(ms)): number {
+    this.bullets.glow(target, (lead * 1000) / Math.max(0.05, this.rate), scale, PALETTE.telegraphCoral, DEPTH.BOSS + 3);
+    return lead;
+  }
+
+  /** Coral glow telegraph (≥ 0.8 s, cozy ×1.5) at a target — use `yield* b.telegraph(...)`. */
+  *telegraph(target: { x: number; y: number } = this.body, ms: number = LIMITS.BOSS_TELEGRAPH_MS, scale = 1.4): Generator<BossYield, void, unknown> {
+    const lead = this.glow(target, ms, scale);
+    audio.sfx('telegraph');
+    yield lead;
+  }
+
+  /** Lane telegraph (≥ 1.0 s, cozy ×1.5 via BulletSystem.telegraphMul) then `then()` — returns immediately (non-blocking). */
   lane(x: number, width: number, then: () => void, ms: number = LIMITS.LINE_TELEGRAPH_MS): void {
     this.bullets.laneMarker(x, width, ms, () => {
       if (this.patternRunning) then();

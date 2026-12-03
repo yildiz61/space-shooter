@@ -291,7 +291,7 @@ function makeBellTextures(scene: Phaser.Scene): void {
  * clock. A 1 s rest after 18 shots lets you change sides.
  */
 function* clockwork(b: Boss) {
-  b.bullets.glow(handTip(b, 'minute'), CLOCKWORK.glowMs, 1.0);
+  b.glow(handTip(b, 'minute'), CLOCKWORK.glowMs, 1.0);
   yield* b.telegraph(handTip(b, 'hour'), CLOCKWORK.glowMs, 1.0);
   for (let i = 0; i < CLOCKWORK.shots; i++) {
     fromTip(b, 'hour');
@@ -307,7 +307,8 @@ function* clockwork(b: Boss) {
  * right bell with its gap 30° beside you, towards the middle of the screen.
  */
 function* rrring(b: Boss) {
-  b.mem.wobbleT = RRRING.wobbleMs / 1000;
+  // the wobble lasts the whole (real-time) lead; animate() counts real seconds
+  b.mem.wobbleT = b.leadSec(RRRING.wobbleMs) / b.rate;
   yield* b.telegraph(pin(b, 0, HAMMER.y - 9), RRRING.wobbleMs, 1.2);
   const left = bellCentre(-1);
   const lb = b.at(left.x, left.y);
@@ -319,7 +320,7 @@ function* rrring(b: Boss) {
   const toMiddle = b.player.x < GAME_W / 2 ? -1 : 1;
   b.ring(rb, RRRING.count, RRRING.speed, 'orb', RRRING.gap, b.aim(rb) + toMiddle * RRRING.sideDeg * D2R);
   audio.sfx('bell');
-  yield RRRING.every - RRRING.wobbleMs / 1000 - RRRING.apart;
+  yield RRRING.every - b.leadSec(RRRING.wobbleMs) - RRRING.apart;
 }
 
 /** P2: the minute hand keeps ticking out orbs at half rate (every 0.6 s). */
@@ -349,11 +350,11 @@ function* snoozeAlarm(b: Boss) {
     b.mem.alarmStarted = 1;
     yield 1.5;
   }
-  b.mem.wobbleT = LIMITS.BOSS_TELEGRAPH_MS / 1000;
+  b.mem.wobbleT = b.leadSec() / b.rate;
   yield* b.telegraph(pin(b, 0, HAMMER.y - 9), LIMITS.BOSS_TELEGRAPH_MS, 1.2);
   b.ring(b.at(0, 0), SNOOZE_P3.ringCount, SNOOZE_P3.ringSpeed, 'orb', SNOOZE_P3.ringGap, b.aim());
   audio.sfx('bell');
-  yield SNOOZE_P3.ringEvery - LIMITS.BOSS_TELEGRAPH_MS / 1000;
+  yield SNOOZE_P3.ringEvery - b.leadSec();
 }
 
 /** Lean progress 0 (upright) … 1 (lying on its side) at lean time t. */

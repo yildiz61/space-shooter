@@ -37,12 +37,17 @@ export interface Settings {
   levelUpTiming: 'breather' | 'now';
   gameSpeed: 0.7 | 0.85 | 1;
   difficulty: Difficulty;
+  /** Guardian wish (§5): on by default only in Cozy. Picking a difficulty resets it to that default. */
   guardianWish: boolean;
   pauseOnBlur: boolean;
   tapeWow: boolean;
   touchSensitivity: number; // 1.0..2.0
   language: LanguagePref;
+  /** Ship livery (reach unlocks 'livery_cream' / 'livery_deep'); locked choices fall back to standard. */
+  livery: Livery;
 }
+
+export type Livery = 'standard' | 'cream' | 'deep';
 
 const isTouchDevice = (): boolean => {
   try {
@@ -80,6 +85,7 @@ export const DEFAULT_SETTINGS: Settings = {
   tapeWow: true,
   touchSensitivity: 1.25,
   language: 'auto',
+  livery: 'standard',
 };
 
 type SettingsEvents = { change: { key: keyof Settings; settings: Readonly<Settings> } };
@@ -105,6 +111,8 @@ class SettingsStore extends TypedEmitter<SettingsEvents> {
     this.data[key] = value;
     saveJson('starhush.settings.v1', this.data);
     this.emit('change', { key, settings: this.data });
+    // §5/§9: the guardian wish defaults to on only in Cozy; the player may still switch it afterwards
+    if (key === 'difficulty') this.set('guardianWish', value === 'cozy');
   }
 
   reset(): void {

@@ -8,7 +8,7 @@ import { AMBIENCE_DB, BUS_DB, GROOVE, MIX, SFX_INSTRUMENT_DB } from './mix';
 import { planStep, rubatoBpm, type NoteEvent } from './sequencer';
 import { SFX_RECIPES, resolveSfx, type SfxHost, type SfxName } from './sfx';
 import { SfxGate } from './sfxGate';
-import { SONGS, chordAt, resolveSongId, type ChordBar, type SongDef, type SongId } from './songs';
+import { SONGS, chordAt, melodyKeyFor, resolveSongId, type ChordBar, type MelodyKey, type SongDef, type SongId } from './songs';
 import { StarNoteQueue, StepClock } from './starNotes';
 import {
   chordTones,
@@ -48,7 +48,7 @@ type AudioEvents = {
   focus: boolean;
 };
 
-type MelodyScale = 'majorPentatonic' | 'minorPentatonic';
+type MelodyScale = MelodyKey['scale'];
 
 class AudioDirectorImpl extends TypedEmitter<AudioEvents> {
   private started = false;
@@ -123,7 +123,11 @@ class AudioDirectorImpl extends TypedEmitter<AudioEvents> {
       void this.resumeContext();
       return Promise.resolve();
     }
-    if (this.starting) return this.starting;
+    if (this.starting) {
+      // a start is pending: this may be the gesture that is allowed to unlock (iOS: touchend)
+      void this.resumeContext();
+      return this.starting;
+    }
     this.starting = (async () => {
       try {
         // Tone.start() stays pending until the browser allows audio; build anyway, the gesture
@@ -142,6 +146,9 @@ class AudioDirectorImpl extends TypedEmitter<AudioEvents> {
     const g = buildGraph();
     this.g = g;
     const tr = Tone.getTransport();
+    // 16th steps with 8n swing need no finer grid: PPQ 48 walks 4x fewer ticks than Tone's 192 (less GC).
+    // Set before swingSubdivision and scheduleRepeat, which convert to ticks when they are set.
+    tr.PPQ = 48;
     tr.swing = GROOVE.swing;
     tr.swingSubdivision = GROOVE.swingSubdivision;
     tr.scheduleRepeat((time) => this.onStep(time), '16n', 0);
@@ -158,14 +165,18 @@ class AudioDirectorImpl extends TypedEmitter<AudioEvents> {
     }
   }
 
-  /** First input anywhere unlocks audio (§4 "beim ersten Input"), also on debug entry points. */
+  /**
+   * First input anywhere unlocks audio (§4 "beim ersten Input"), also on debug entry points. Every
+   * candidate gesture resumes the context until it runs, also while the first start is still pending:
+   * iOS Safari only unlocks Web Audio in touchend / click, not in touchstart / pointerdown.
+   */
   private installGestureUnlock(): void {
     if (typeof window === 'undefined') return;
     const onInput = () => {
-      if (!this.started) void this.unlock();
-      else if (!this.hiddenSuspended) void this.resumeContext();
+      if (!this.hiddenSuspended) void this.resumeContext();
+      if (!this.started && !this.starting) void this.unlock();
     };
-    for (const type of ['pointerdown', 'keydown', 'touchend'] as const) window.addEventListener(type, onInput, { capture: true, passive: true });
+    for (const type of ['pointerdown', 'pointerup', 'keydown', 'touchend', 'click'] as const) window.addEventListener(type, onInput, { capture: true, passive: true });
   }
 
   /** Blur / hidden tab suspends the context (with "pause on focus loss", the default). */
@@ -355,6 +366,11 @@ class AudioDirectorImpl extends TypedEmitter<AudioEvents> {
     const l = Math.max(0, Math.min(3, Math.round(level)));
     if (l === this.intensity) return;
     if (l >= 3 && this.intensity < 3 && !this.explicitPhase) this.bossPhase = 1; // a boss arrives
+    if (l < 3 && this.intensity >= 3) {
+      // the boss left (calmed, rewind): the next boss song starts in its P1 arrangement
+      this.bossPhase = 1;
+      this.explicitPhase = false;
+    }
     this.intensity = l;
     this.mixer.want(this.wantedLayers());
     if (this.enemyCount === null) this.updateStation(1);
@@ -635,8 +651,10 @@ class AudioDirectorImpl extends TypedEmitter<AudioEvents> {
     const m = this.melody;
     const deg = m.degrees[this.melodyIdx % m.degrees.length];
     this.melodyIdx++;
-    g.lead.play(scaleNote(m.root, m.scale, 4, deg), 0.3, t, 0.85);
-    if (big) g.lead.play(scaleNote(m.root, m.scale, 4, pentatonicFifthDegree(deg)), 0.3, t + 0.012, 0.55);
+    // same degrees, but in the sounding song's pentatonic where it differs (dawn: D major, §5 no wrong note)
+    const k = melodyKeyFor(this.song, this.goodnightBar >= 0, m);
+    g.lead.play(scaleNote(k.root, k.scale, 4, deg), 0.3, t, 0.85);
+    if (big) g.lead.play(scaleNote(k.root, k.scale, 4, pentatonicFifthDegree(deg)), 0.3, t + 0.012, 0.55);
     this.openSky(1);
   }
 

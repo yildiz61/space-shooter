@@ -26,6 +26,12 @@ export const bus = new TypedEmitter<GameEvents>();
 
 export function listen<K extends keyof GameEvents>(scene: Phaser.Scene, event: K, fn: (p: GameEvents[K]) => void): void {
   const off = bus.on(event, fn);
-  scene.events.once(Phaser.Scenes.Events.SHUTDOWN, off);
-  scene.events.once(Phaser.Scenes.Events.DESTROY, off);
+  // scene emitters outlive restarts: whichever of SHUTDOWN / DESTROY comes first removes both
+  const done = () => {
+    off();
+    scene.events.off(Phaser.Scenes.Events.SHUTDOWN, done);
+    scene.events.off(Phaser.Scenes.Events.DESTROY, done);
+  };
+  scene.events.once(Phaser.Scenes.Events.SHUTDOWN, done);
+  scene.events.once(Phaser.Scenes.Events.DESTROY, done);
 }

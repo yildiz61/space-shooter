@@ -19,7 +19,14 @@ export const A1: StageDef = {
   enemies: ['fuzz', 'buzzer', 'crinkle'],
   wavesADuration: 50,
   wavesA: [
-    { at: 2, type: 'message', text: { de: 'Lauschen: Shift halten', en: 'Listen: hold Shift' } },
+    {
+      at: 2,
+      type: 'message',
+      text: { de: 'Lauschen: Shift oder L halten', en: 'Listen: hold Shift or L' },
+      touch: { de: 'Lauschen: Schalter unten links', en: 'Listen: switch, bottom left' },
+      pad: { de: 'Lauschen: LB oder RB halten', en: 'Listen: hold LB or RB' },
+    },
+    { at: 5, type: 'message', text: { de: 'Lauschen zieht Sterne heran', en: 'Listening draws stars in' } },
     { at: 2, type: 'wave', enemy: 'fuzz', count: 5, formation: 'group', x: 120 },
     { at: 9, type: 'wave', enemy: 'fuzz', count: 5, formation: 'group', x: 240 },
     { at: 15, type: 'wave', enemy: 'buzzer', count: 3, formation: 'group', side: 'left' },

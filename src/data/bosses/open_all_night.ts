@@ -3,7 +3,7 @@ import type { Boss, BossDef } from '../../game/Boss';
 import { PALETTE, hex, textStyle } from '../../theme/theme';
 import { canvasTexture } from '../../gfx/pixelart';
 import { scribbleOverlay } from '../../gfx/gameTextures';
-import { DEPTH } from '../../config';
+import { DEPTH, LIMITS } from '../../config';
 import { tr } from '../../core/i18n';
 import { reducedMotion } from '../../core/settings';
 
@@ -113,7 +113,8 @@ export const OPEN_ALL_NIGHT: BossDef = {
           yield 0.8;
           const tubeEnd = b.at(Math.random() < 0.5 ? -40 : 40, 20);
           yield* b.telegraph(tubeEnd, 800, 1.2);
-          b.fan(tubeEnd, 3, 15, 95, 'petal');
+          // nothing aimed fires from closer than 110 px (DESIGN.md §11): the volley is skipped
+          if (Phaser.Math.Distance.BetweenPoints(tubeEnd, b.player) >= LIMITS.MIN_FIRE_DISTANCE) b.fan(tubeEnd, 3, 15, 95, 'petal');
           yield 0.8;
         },
       ],

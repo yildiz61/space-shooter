@@ -36,6 +36,8 @@ export interface Bullet {
   r: number;
   /** Optional per-bullet behaviour (delayed pop, return-to-boss …). Return true to remove the bullet. */
   tick: ((b: Bullet, dt: number) => boolean) | null;
+  /** Called once whenever the bullet leaves play (popped, converted, culled, cleared). */
+  onRemove: (() => void) | null;
   alive: boolean;
 }
 
@@ -54,6 +56,12 @@ export class BulletSystem {
   private byImg = new Map<Phaser.GameObjects.Image, Bullet>();
   private scene: Phaser.Scene;
   mods: BulletMods = { speedMul: 1, maxSpeed: LIMITS.ENEMY_BULLET_SPEED_MAX, countMul: 1 };
+  /**
+   * Difficulty telegraph multiplier (cozy ×1.5) for the real-time line telegraphs drawn here: lane
+   * markers, dotted lines, gap outlines and sweep bands. Glows are scaled by their callers
+   * (Enemies.telegraphMul, Boss.leadSec), because a boss glow must also follow the boss's script clock.
+   */
+  telegraphMul = 1;
   /** Peak simultaneous bullets since the last reset (debug / tests). */
   peak = 0;
   /** Total bullets emitted (quiet-time bookkeeping). */
@@ -61,6 +69,11 @@ export class BulletSystem {
   clock = 0;
   /** Converted bullets are reported here (→ stardust). */
   onConvert: ((x: number, y: number) => void) | null = null;
+  /**
+   * The ship (set by GameScene): no bullet ever spawns within LIMITS.SPAWN_SAFE_RADIUS of it
+   * (DESIGN.md §11), whatever the emitter: fans, rings, spirals, lobs and pops alike.
+   */
+  safeFrom: (() => { x: number; y: number } | undefined) | null = null;
 
   constructor(scene: Phaser.Scene) {
     this.scene = scene;
@@ -84,8 +97,15 @@ export class BulletSystem {
     return Math.max(1, Math.round(count * this.mods.countMul));
   }
 
-  /** Spawns one bullet at an absolute angle (radians). Returns null when the hard pool is full. */
-  shoot(x: number, y: number, angle: number, speed: number, shape: BulletShape = 'orb', opts: Partial<Pick<Bullet, 'accel' | 'gravity' | 'maxSpeed' | 'minSpeed' | 'life' | 'tick'>> & { raw?: boolean } = {}): Bullet | null {
+  /**
+   * Spawns one bullet at an absolute angle (radians). Returns null when the hard pool is full or
+   * the spawn point lies within LIMITS.SPAWN_SAFE_RADIUS of the ship (`ignoreSafe` opts out).
+   */
+  shoot(x: number, y: number, angle: number, speed: number, shape: BulletShape = 'orb', opts: Partial<Pick<Bullet, 'accel' | 'gravity' | 'maxSpeed' | 'minSpeed' | 'life' | 'tick' | 'onRemove'>> & { raw?: boolean; ignoreSafe?: boolean } = {}): Bullet | null {
+    if (this.safeFrom && !opts.ignoreSafe) {
+      const p = this.safeFrom();
+      if (p && (x - p.x) * (x - p.x) + (y - p.y) * (y - p.y) < LIMITS.SPAWN_SAFE_RADIUS * LIMITS.SPAWN_SAFE_RADIUS) return null;
+    }
     const img = this.pool.obtain();
     if (!img) return null;
     const sp = opts.raw ? speed : this.clampSpeed(speed);
@@ -103,6 +123,7 @@ export class BulletSystem {
       life: opts.life ?? 14,
       r: BULLET_DRAWN_R[shape] * LIMITS.BULLET_HITBOX_SCALE,
       tick: opts.tick ?? null,
+      onRemove: opts.onRemove ?? null,
       alive: true,
     };
     if (shape === 'petal') img.setRotation(angle + Math.PI / 2);
@@ -159,6 +180,9 @@ export class BulletSystem {
     b.alive = false;
     this.byImg.delete(b.img);
     this.pool.release(b.img);
+    const done = b.onRemove;
+    b.onRemove = null;
+    done?.();
   }
 
   /** Turns a bullet into stardust (lullaby, phase breath, bass level 3, little moon, hit clear). */
@@ -294,27 +318,33 @@ export class BulletSystem {
   delayedPop(x: number, y: number, vx: number, vy: number, popAfter: number, n: number, popSpeed: number, popShape: BulletShape = 'orb'): void {
     const sp = Math.hypot(vx, vy);
     const ring = this.scene.add.image(x, y, 'fx_ring').setDepth(DEPTH.ENEMY_BULLET - 1).setScale(0.5).setAlpha(0.45).setTint(PALETTE.cream);
-    this.shoot(x, y, Math.atan2(vy, vx), sp, 'ring', {
+    const b = this.shoot(x, y, Math.atan2(vy, vx), sp, 'ring', {
       raw: true,
-      tick: (b) => {
-        const k = Math.min(1, b.age / popAfter);
-        ring.setPosition(b.img.x, b.img.y).setScale(0.5 - 0.3 * k);
-        if (b.age >= popAfter) {
-          ring.destroy();
-          for (let i = 0; i < n; i++) this.shoot(b.img.x, b.img.y, Math.PI / 4 + (Math.PI * 2 * i) / n, popSpeed, popShape);
+      // the countdown ring leaves with its bubble, however it goes (pop, stardust, off-screen)
+      onRemove: () => ring.destroy(),
+      tick: (bb) => {
+        const k = Math.min(1, bb.age / popAfter);
+        ring.setPosition(bb.img.x, bb.img.y).setScale(0.5 - 0.3 * k);
+        if (bb.age >= popAfter) {
+          for (let i = 0; i < n; i++) this.shoot(bb.img.x, bb.img.y, Math.PI / 4 + (Math.PI * 2 * i) / n, popSpeed, popShape);
           return true;
         }
-        if (!b.alive) ring.destroy();
         return false;
       },
     });
+    if (!b) ring.destroy();
   }
 
   // ================================================================== telegraphs (always before danger)
 
+  /** Real-time length of a line telegraph: ≥ 1.0 s, × the difficulty multiplier (cozy 1.5 s). */
+  lineMs(ms: number = LIMITS.LINE_TELEGRAPH_MS): number {
+    return Math.max(LIMITS.LINE_TELEGRAPH_MS, ms) * this.telegraphMul;
+  }
+
   /** Coral lane marker (24 px wide, 15 %) for `ms`, then calls `then`. */
   laneMarker(x: number, width: number, ms: number, then: () => void, from = 0, to = GAME_H): void {
-    const dur = Math.max(LIMITS.LINE_TELEGRAPH_MS, ms);
+    const dur = this.lineMs(ms);
     const r = this.scene.add.rectangle(x, (from + to) / 2, width, to - from, PALETTE.telegraphCoral, 0.15).setDepth(DEPTH.ENEMY - 2);
     if (!reducedMotion()) this.scene.tweens.add({ targets: r, fillAlpha: 0.22, duration: dur / 2, yoyo: true, ease: 'Sine.easeInOut' });
     this.scene.time.delayedCall(dur, () => {
@@ -328,26 +358,26 @@ export class BulletSystem {
     const g = this.scene.add.graphics().setDepth(DEPTH.ENEMY - 2);
     g.fillStyle(color, alpha);
     for (let x = 2; x < GAME_W; x += 8) g.fillRect(x, Math.round(y) - 1, 4, 2);
-    this.scene.time.delayedCall(Math.max(LIMITS.LINE_TELEGRAPH_MS, ms), () => g.destroy());
+    this.scene.time.delayedCall(this.lineMs(ms), () => g.destroy());
     return g;
   }
 
   /** Cream outline marking where a gap will be (earworm). */
   gapOutline(x: number, y: number, w: number, ms: number): void {
     const r = this.scene.add.rectangle(x + w / 2, y, w, 10).setStrokeStyle(1, PALETTE.cream, 0.6).setDepth(DEPTH.ENEMY - 2);
-    this.scene.time.delayedCall(Math.max(LIMITS.LINE_TELEGRAPH_MS, ms), () => r.destroy());
+    this.scene.time.delayedCall(this.lineMs(ms), () => r.destroy());
   }
 
-  /** Growing coral glow at a point (or following a target) for `ms`. */
-  glow(target: { x: number; y: number }, ms: number, scale = 1, color: number = PALETTE.telegraphCoral): void {
+  /**
+   * Growing coral glow at a point (or following a target) for `ms`. Enemy glows sit just above the
+   * enemies; boss glows pass DEPTH.BOSS + 3 so the boss body never hides its own warning (Boss.glow).
+   */
+  glow(target: { x: number; y: number }, ms: number, scale = 1, color: number = PALETTE.telegraphCoral, depth: number = DEPTH.ENEMY + 1): Phaser.GameObjects.Image {
     const dur = Math.max(LIMITS.TELEGRAPH_MIN_MS, ms);
-    const g = this.scene.add.image(target.x, target.y, 'fx_glint').setDepth(DEPTH.ENEMY + 1).setBlendMode(Phaser.BlendModes.ADD).setTint(color).setScale(0.3 * scale).setAlpha(0.15);
-    this.scene.tweens.add({ targets: g, scale: scale, alpha: 0.8, duration: dur, ease: 'Sine.easeIn', onComplete: () => g.destroy() });
-    const follow = () => {
-      if (g.active) g.setPosition(target.x, target.y);
-    };
-    this.scene.events.on(Phaser.Scenes.Events.UPDATE, follow);
-    this.scene.time.delayedCall(dur, () => this.scene.events.off(Phaser.Scenes.Events.UPDATE, follow));
+    const g = this.scene.add.image(target.x, target.y, 'fx_glint').setDepth(depth).setBlendMode(Phaser.BlendModes.ADD).setTint(color).setScale(0.3 * scale).setAlpha(0.15);
+    // following inside the tween: tweens die with the scene, so nothing outlives a restart
+    this.scene.tweens.add({ targets: g, scale: scale, alpha: 0.8, duration: dur, ease: 'Sine.easeIn', onUpdate: () => g.setPosition(target.x, target.y), onComplete: () => g.destroy() });
+    return g;
   }
 }
 
@@ -362,7 +392,7 @@ export class SweepBand {
     this.y = y;
     this.fromLeft = fromLeft;
     bullets.dottedLine(y, telegraphMs);
-    this.t = -Math.max(LIMITS.LINE_TELEGRAPH_MS, telegraphMs) / 1000;
+    this.t = -bullets.lineMs(telegraphMs) / 1000;
     this.img = scene.add.rectangle(fromLeft ? 0 : GAME_W, y, 0, 6, PALETTE.roseStatic, 1).setOrigin(fromLeft ? 0 : 1, 0.5).setDepth(DEPTH.ENEMY_BULLET).setStrokeStyle(1, PALETTE.ink);
   }
   /** Current covered extent [x0, x1] or null when harmless. */

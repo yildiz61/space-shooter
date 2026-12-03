@@ -64,9 +64,25 @@ export interface SongDef {
   motif?: { notes: (string | null)[]; everyPasses: number };
   /** Boss songs: the tonic chord left ringing when the boss falls asleep ("Gute Nacht"). */
   goodnight?: ChordBar;
+  /**
+   * Star notes (M3) keep the stage melody's degrees (§5: the index never resets) but sound in this
+   * pentatonic while the song plays, where its key differs from the stage's (dawn: D major after d minor).
+   */
+  melodyKey?: MelodyKey;
+  /** The same during "Gute Nacht", where the goodnight chord changes the mode (b2_boss: Dmaj9). */
+  goodnightMelodyKey?: MelodyKey;
   /** Station noise behaviour: follow the enemy count, idle hiss on the title, or none. */
   station: 'enemies' | 'idle' | 'off';
 }
+
+/** The pentatonic a star melody sounds in. */
+export interface MelodyKey {
+  root: string;
+  scale: 'majorPentatonic' | 'minorPentatonic';
+}
+
+/** D major pentatonic: B2's d-minor star melody, opened into the dawn's key (D E F# A B). */
+const D_MAJOR_PENTA: MelodyKey = { root: 'D', scale: 'majorPentatonic' };
 
 // ------------------------------------------------------------------ chords (§4 table, verbatim voicings)
 
@@ -286,6 +302,7 @@ export const SONGS: Record<SongId, SongDef> = {
     rubato: 0,
     // the sleepless sky finally sleeps: d minor opens into D major, the dawn's key
     goodnight: c('Dmaj9', 'F#3 A3 C#4 E4', 'D2'),
+    goodnightMelodyKey: D_MAJOR_PENTA,
     station: 'enemies',
   },
   dawn: {
@@ -302,6 +319,8 @@ export const SONGS: Record<SongId, SongDef> = {
     drums: null,
     fixedIntensity: 1,
     rubato: 3,
+    // the star melody follows the morning into D major (no F or C natural against F# and C#)
+    melodyKey: D_MAJOR_PENTA,
     motif: {
       notes: ['F#5', null, null, 'A5', null, null, 'E5', null, 'D5', null, null, null, 'B4', null, null, null],
       everyPasses: 1,
@@ -326,6 +345,11 @@ export function chordAt(song: SongDef, bar: number): ChordBar {
   const n = song.progression.length;
   const idx = Math.floor(Math.max(0, bar) / song.barsPerChord) % n;
   return song.progression[idx];
+}
+
+/** The pentatonic star notes sound in now: the song's override (the goodnight one first), else the stage melody's. */
+export function melodyKeyFor(song: SongDef, goodnight: boolean, stage: MelodyKey): MelodyKey {
+  return (goodnight ? song.goodnightMelodyKey : undefined) ?? song.melodyKey ?? stage;
 }
 
 /** Bars in one full pass of the progression. */

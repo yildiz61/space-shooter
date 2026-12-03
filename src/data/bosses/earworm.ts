@@ -14,11 +14,11 @@ const TAU = Math.PI * 2;
 /** Head (16 px) and six little records (14 px each) that follow it along its own path. */
 const HEAD_R = 8;
 /** Hit zones are a little generous: the head leads, so shots aimed at it must not slide onto the records. */
-const HEAD_ZONE_R = 12;
+const HEAD_ZONE_R = 16;
 const SEGMENTS = 6;
 const SEG_GAP = 12;
-/** "Die Segmente nehmen nur 30 % Schaden." */
-const SEG_MUL = 0.3;
+/** "Die Segmente nehmen nur 60 % Schaden." */
+const SEG_MUL = 0.6;
 const SEG_R = 8;
 /** Records turn slowly (rad/s); frozen with reduced motion. */
 const SPIN = 1.6;
@@ -60,7 +60,7 @@ type WormBoss = Boss & {
   segZones?: HitZone[];
   /** Head positions, oldest first; the records are placed along it at SEG_GAP spacing. */
   trail?: { x: number; y: number }[];
-  /** Coral weak-point ring around the head (full damage there, 30 % on the records). */
+  /** Coral weak-point ring around the head (full damage there, 60 % on the records). */
   mark?: Phaser.GameObjects.Image;
   bubbles?: Bubble[];
 };
@@ -211,7 +211,7 @@ function makeWormTextures(scene: Phaser.Scene): void {
   scribbleOverlay(scene, 'boss_earworm_scribble', 20, 20, 523, 1.6);
   canvasTexture(scene, 'boss_earworm_rec', 16, 16, paintRecord);
   scribbleOverlay(scene, 'boss_earworm_rec_scribble', 16, 16, 541, 1.6);
-  // coral dashed ring around the head: the weak point (full damage), the records only take 30 %
+  // coral dashed ring around the head: the weak point (full damage), the records only take 60 %
   canvasTexture(scene, 'boss_earworm_mark', 26, 26, (ctx) => {
     ctx.fillStyle = hex(P.telegraphCoral);
     for (let i = 0; i < 28; i++) {
@@ -229,13 +229,13 @@ function segment(b: Boss, n: number): Phaser.GameObjects.Image {
   return segs[n % segs.length] ?? b.body;
 }
 
-/** P1: the records take turns, head to tail: glow 0.8 s, then 2 petals ±10° straight down. */
+/** P1: the records take turns, head to tail: glow ≥ 0.8 s (cozy ×1.5), then 2 petals ±10° straight down. */
 function recordRound(b: Boss) {
   return cascade(
     LOOP.segEvery,
-    LIMITS.BOSS_TELEGRAPH_MS / 1000,
+    b.leadSec(),
     (n) => {
-      b.bullets.glow(segment(b, n), LIMITS.BOSS_TELEGRAPH_MS, 0.8);
+      b.glow(segment(b, n), LIMITS.BOSS_TELEGRAPH_MS, 0.8);
       // one soft swell per round of six, not one per record
       if (n % SEGMENTS === 0) audio.sfx('telegraph');
     },
@@ -308,14 +308,14 @@ function* skippingRow(b: Boss) {
     if (i === mid) bubble(b, x, rowY);
     else b.shoot({ x, y: rowY }, Math.PI / 2, SKIP.speed, 'orb');
   });
-  yield SKIP.every - LIMITS.LINE_TELEGRAPH_MS / 1000;
+  yield SKIP.every - b.leadSec(LIMITS.LINE_TELEGRAPH_MS);
 }
 
 // ------------------------------------------------------------------ boss
 
 /**
  * B2 mid-boss "Ohrwurm / Earworm" (DESIGN.md §8): a sleepy head (16 px) trailing six little records
- * (14 px each) that only take 30 % damage; the head, ringed in coral, takes full damage. 5000 HP
+ * (14 px each) that only take 60 % damage; the head, ringed in coral, takes full damage. 5000 HP
  * (B2 mid ≈ 156 effective DPS × 32 s). Like a song that will not leave your head at night, its
  * pattern repeats exactly.
  *  P1 "Endlosschleife": a fixed figure eight (6 s) in the upper third; the records take turns every

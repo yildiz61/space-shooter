@@ -1,6 +1,6 @@
 import Phaser from 'phaser';
 import { PALETTE, hex } from '../theme/theme';
-import { canvasTexture, framedTexture, pixelCircle, pixelSprite, starPath } from './pixelart';
+import { canvasTexture, framedTexture, pixelCircle, pixelSprite, redrawCanvas, starPath } from './pixelart';
 import { settings } from '../core/settings';
 
 const P = PALETTE;
@@ -257,29 +257,40 @@ export function generateCoreTextures(scene: Phaser.Scene): void {
   });
 
   generateBulletTextures(scene);
+  if (!bulletHueWatched) {
+    bulletHueWatched = true;
+    // §11 accessibility: the bullet colour applies at once (also from the Tea Break), repainted in place.
+    // Holds only the game-wide TextureManager, not the (Boot) scene.
+    const textures = { textures: scene.textures };
+    settings.on('change', ({ key }) => {
+      if (key === 'bulletHue') generateBulletTextures(textures);
+    });
+  }
 }
 
+let bulletHueWatched = false;
+
 /**
- * Enemy bullets: body in the chosen bullet hue, cream core, 1px ink rim. Regenerated when the
- * "bullet color" accessibility option changes.
+ * Enemy bullets: body in the chosen bullet hue, cream core, 1px ink rim. Repainted in place when the
+ * "bullet color" accessibility option changes (live bullets keep their Texture and change colour at once).
  */
-export function generateBulletTextures(scene: Phaser.Scene): void {
+export function generateBulletTextures(scene: Pick<Phaser.Scene, 'textures'>): void {
   const hue = settings.get('bulletHue');
   const body = hue === 'sky' ? hex(P.bulletAltSky) : hue === 'cream' ? hex(P.cream) : hex(P.roseStatic);
   const core = hue === 'cream' ? hex(P.ink) : hex(P.cream);
   const rim = hex(P.ink);
   const rimW = hue === 'cream' ? 2 : 1;
-  canvasTexture(scene, 'eb_orb', 9, 9, (ctx) => {
+  redrawCanvas(scene, 'eb_orb', 9, 9, (ctx) => {
     pixelCircle(ctx, 4, 4, 4, rim);
     pixelCircle(ctx, 4, 4, 4 - rimW, body);
     pixelCircle(ctx, 4, 4, 1, core);
   });
-  canvasTexture(scene, 'eb_big', 13, 13, (ctx) => {
+  redrawCanvas(scene, 'eb_big', 13, 13, (ctx) => {
     pixelCircle(ctx, 6, 6, 6, rim);
     pixelCircle(ctx, 6, 6, 6 - rimW, body);
     pixelCircle(ctx, 6, 6, 2, core);
   });
-  canvasTexture(scene, 'eb_petal', 7, 11, (ctx) => {
+  redrawCanvas(scene, 'eb_petal', 7, 11, (ctx) => {
     // oval, long axis = travel direction (texture points "up"; sprites are rotated to velocity)
     ctx.fillStyle = rim;
     ctx.beginPath();
@@ -292,7 +303,7 @@ export function generateBulletTextures(scene: Phaser.Scene): void {
     ctx.fillStyle = core;
     ctx.fillRect(3, 3, 1, 4);
   });
-  canvasTexture(scene, 'eb_ring', 11, 11, (ctx) => {
+  redrawCanvas(scene, 'eb_ring', 11, 11, (ctx) => {
     pixelCircle(ctx, 5, 5, 5, rim);
     pixelCircle(ctx, 5, 5, 5 - rimW, body);
     pixelCircle(ctx, 5, 5, 3, rim);

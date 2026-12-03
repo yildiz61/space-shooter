@@ -205,18 +205,15 @@ function mouthOf(b: Boss): { x: number; y: number } {
 }
 
 /**
- * Boss telegraph drawn *over* the cassette (the shared glow sits below the boss layer, where the
- * shell would hide it): coral glints grow at each target for ≥ 0.8 s with the soft pad swell.
+ * Boss telegraph at several targets at once, drawn *over* the cassette (Boss.glow sits at
+ * DEPTH.BOSS + 3 and follows its target): coral glints grow for ≥ 0.8 s of real time (cozy ×1.5)
+ * with one soft pad swell, then the shot follows `lead` script seconds later.
  */
 function* overGlow(b: Boss, targets: { x: number; y: number }[], ms: number, scale = 1) {
-  const dur = Math.max(LIMITS.BOSS_TELEGRAPH_MS, ms);
-  const s = b.scene;
-  for (const t of targets) {
-    const g = s.add.image(t.x, t.y, 'fx_glint').setDepth(DEPTH.BOSS + 3).setBlendMode(Phaser.BlendModes.ADD).setTint(P.telegraphCoral).setScale(0.3 * scale).setAlpha(0.15);
-    s.tweens.add({ targets: g, scale, alpha: 0.8, duration: dur, ease: 'Sine.easeIn', onUpdate: () => g.setPosition(t.x, t.y), onComplete: () => g.destroy() });
-  }
+  let lead = 0;
+  for (const t of targets) lead = b.glow(t, ms, scale);
   audio.sfx('telegraph');
-  yield dur / 1000;
+  yield lead;
 }
 
 /** One orb leaves a reel's rim along angle `a`. */
@@ -232,7 +229,7 @@ function fromReel(b: Boss, reel: Phaser.GameObjects.Image, a: number): void {
 function* spools(b: Boss, slow: number) {
   const reels = (b as TapeBoss).reels;
   yield* overGlow(b, reels, LIMITS.BOSS_TELEGRAPH_MS, 0.9);
-  yield SPOOL.pauseSec - LIMITS.BOSS_TELEGRAPH_MS / 1000;
+  yield SPOOL.pauseSec - b.leadSec();
   const every = SPOOL.every * slow;
   const step = SPOOL.stepDeg * slow;
   // each cycle starts a quarter step later (4-cycle loop): the mirrored arms would otherwise always
@@ -310,7 +307,13 @@ function* rewind(b: Boss) {
   yield* overGlow(b, [mouth], LIMITS.BOSS_TELEGRAPH_MS, 1.3);
   const from = { x: mouth.x, y: mouth.y };
   const p = b.player;
-  const reach = Phaser.Math.Clamp(Phaser.Math.Distance.Between(from.x, from.y, p.x, p.y) - REWIND.shortOf, REWIND.reachMin, REWIND.reachMax);
+  const dist = Phaser.Math.Distance.Between(from.x, from.y, p.x, p.y);
+  // nothing aimed fires from closer than 110 px (DESIGN.md §11): too close, the whole fan is skipped
+  if (dist < LIMITS.MIN_FIRE_DISTANCE) {
+    yield REWIND.every - b.leadSec();
+    return;
+  }
+  const reach = Phaser.Math.Clamp(dist - REWIND.shortOf, REWIND.reachMin, REWIND.reachMax);
   const sp = b.bullets.clampSpeed(REWIND.speed);
   const brake = Math.min(LIMITS.ENEMY_BULLET_ACCEL_MAX, sp / REWIND.brakeSec);
   const cruise = Math.max(0, (reach - (sp * sp) / (2 * brake)) / sp);
@@ -321,7 +324,7 @@ function* rewind(b: Boss) {
     const a = n === 1 ? aim : aim - half + (2 * half * i) / (n - 1);
     b.bullets.shoot(from.x, from.y, a, REWIND.speed, 'petal', { minSpeed: 0, tick: rewindTick(b, cruise, brake) });
   }
-  yield REWIND.every - LIMITS.BOSS_TELEGRAPH_MS / 1000;
+  yield REWIND.every - b.leadSec();
 }
 
 // ================================================================== visuals

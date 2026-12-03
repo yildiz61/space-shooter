@@ -22,7 +22,7 @@ const SPOUT = { x: 21, y: -23 };
 const VALVE = { x: 15, y: 9, r: 6 };
 const WEAK_MUL = 1.5;
 /** Hover band (DESIGN.md §8 mid-bosses: y 90–140) and how fast the pot wanders along it. */
-const BAND = { xMin: 72, xMax: GAME_W - 72, yMin: 98, yMax: 132, speed: 28 };
+const BAND = { xMin: 72, xMax: GAME_W - 72, yMin: 98, yMax: 132, speed: 18 };
 /** P1 "Beans": 6 orbs thrown up out of the lid every 2.0 s, gravity 90 px/s², terminal 110 px/s. */
 const BEANS = { count: 6, vy: -120, vxMin: 20, vxMax: 80, gravity: 90, terminal: 110, every: 2.0 };
 /** P2 "Whistle": 1.0 s whistle, then two rings of 14 orbs, 0.6 s apart, the second half a step on. */
@@ -224,8 +224,9 @@ function* wander(b: Boss) {
 
 /**
  * P1 "Beans": the lid glows 0.8 s, then 6 orbs are thrown up in arcs, 3 to each side (vx 20–80,
- * stratified so they never bunch), and fall under gravity. Launch speed is clamped to the calm
- * limit (≤ 130 px/s) and the fall to 110 px/s; at the top of each arc they hang, easy to read.
+ * stratified so they never bunch), and fall under gravity; at the top of each arc they hang, easy
+ * to read. The launch speed is capped at the terminal speed (110 px/s), so gravity never has to
+ * snap a fresh bean down to it in one frame (≤ 90 px/s², DESIGN.md §11).
  */
 function* beans(b: Boss) {
   yield* b.telegraph(anchor(b, LID.x, LID.y), LIMITS.BOSS_TELEGRAPH_MS, 1.2);
@@ -237,9 +238,11 @@ function* beans(b: Boss) {
     const side = k % 2 === 0 ? -1 : 1;
     const slot = Math.floor(k / 2);
     const vx = side * Phaser.Math.Linear(BEANS.vxMin, BEANS.vxMax, (slot + Math.random()) / perSide);
-    b.bullets.shoot(from.x, from.y, Math.atan2(BEANS.vy, vx), Math.hypot(vx, BEANS.vy), 'orb', { gravity: BEANS.gravity, maxSpeed: terminal });
+    // shoot() scales the launch by the same speedMul as `terminal`, so it never starts above it
+    const launch = Math.min(Math.hypot(vx, BEANS.vy), BEANS.terminal);
+    b.bullets.shoot(from.x, from.y, Math.atan2(BEANS.vy, vx), launch, 'orb', { gravity: BEANS.gravity, maxSpeed: terminal });
   }
-  yield BEANS.every - LIMITS.BOSS_TELEGRAPH_MS / 1000;
+  yield BEANS.every - b.leadSec();
 }
 
 /**
@@ -256,14 +259,14 @@ function* whistle(b: Boss) {
   b.ring(c, WHISTLE.count, WHISTLE.speed, 'orb', 0, aim);
   yield WHISTLE.gap;
   b.ring(b.at(0, 2), WHISTLE.count, WHISTLE.speed, 'orb', 0, aim, Math.PI / WHISTLE.count);
-  yield WHISTLE.every - WHISTLE.ms / 1000 - WHISTLE.gap;
+  yield WHISTLE.every - b.leadSec(WHISTLE.ms) - WHISTLE.gap;
 }
 
 // ------------------------------------------------------------------ boss
 
 /**
  * B1 mid-boss "Mokka / Moka" (DESIGN.md §8): an octagonal stovetop espresso pot with steam curls.
- * 3900 HP (≈ 131 effective DPS × 30 s), 40×56. It wanders the hover band (y 98–132) at 28 px/s.
+ * 3900 HP (≈ 131 effective DPS × 30 s), 40×56. It wanders the hover band (y 98–132) at 18 px/s.
  *  P1 "Beans": every 2.0 s 6 orbs arc out of the lid (vy −120, vx ±20–80, gravity 90 px/s²,
  *      terminal 110 px/s), readable at the top of their arcs. Peak ≈ 18–24.
  *  P2 "Whistle" (< 50 %): 1.0 s whistle with brightening steam, then two rings of 14 orbs at

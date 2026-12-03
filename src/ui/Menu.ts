@@ -1,6 +1,7 @@
 import Phaser from 'phaser';
 import type { InputController } from '../core/input';
 import { audio } from '../audio/AudioDirector';
+import { reducedMotion } from '../core/settings';
 import { THEME, textStyle } from '../theme/theme';
 
 export interface MenuItem {
@@ -32,7 +33,10 @@ export class Menu {
   private items: MenuItem[];
   private texts: Phaser.GameObjects.Text[] = [];
   private cursor: Phaser.GameObjects.Image;
+  private pulse: Phaser.Tweens.Tween | null = null;
   private index = 0;
+  /** An onSelect may tear the menu down (e.g. swap a card): nothing touches the texts afterwards. */
+  private destroyed = false;
   private opts: Required<Omit<MenuOptions, 'onBack'>> & { onBack?: () => void };
   enabled = true;
 
@@ -56,7 +60,7 @@ export class Menu {
         .setDepth(depth)
         .setInteractive({ useHandCursor: true });
       txt.on('pointerover', () => {
-        if (!this.enabled || this.isDisabled(i)) return;
+        if (this.destroyed || !this.enabled || this.isDisabled(i)) return;
         if (this.index !== i) {
           this.index = i;
           audio.sfx('uiMove');
@@ -64,7 +68,7 @@ export class Menu {
         }
       });
       txt.on('pointerup', (p: Phaser.Input.Pointer) => {
-        if (!this.enabled || this.isDisabled(i)) return;
+        if (this.destroyed || !this.enabled || this.isDisabled(i)) return;
         this.index = i;
         const item = this.items[i];
         if (item.onAdjust && !item.onSelect) {
@@ -80,7 +84,7 @@ export class Menu {
       this.texts.push(txt);
     });
     this.cursor = scene.add.image(0, 0, THEME.cursorTexture).setDepth(depth);
-    scene.tweens.add({ targets: this.cursor, scale: { from: 0.8, to: 1.15 }, alpha: { from: 0.75, to: 1 }, yoyo: true, repeat: -1, duration: 700, ease: 'Sine.easeInOut' });
+    this.syncPulse();
     // Start on the first enabled item.
     this.index = Math.max(0, items.findIndex((_, i) => !this.isDisabled(i)));
     this.refresh();
@@ -101,7 +105,22 @@ export class Menu {
     return this.index;
   }
 
+  /** The twinkling cursor; with reduced motion (which the Knobs can switch live) it holds still (§11). */
+  private syncPulse(): void {
+    const still = reducedMotion();
+    if (still && this.pulse) {
+      this.pulse.remove();
+      this.pulse = null;
+    }
+    if (still) this.cursor.setScale(1).setAlpha(1);
+    else if (!this.pulse) {
+      this.pulse = this.scene.tweens.add({ targets: this.cursor, scale: { from: 0.8, to: 1.15 }, alpha: { from: 0.75, to: 1 }, yoyo: true, repeat: -1, duration: 700, ease: 'Sine.easeInOut' });
+    }
+  }
+
   refresh(): void {
+    if (this.destroyed) return;
+    this.syncPulse();
     this.texts.forEach((t, i) => {
       t.setText(this.items[i].label());
       const sel = i === this.index;
@@ -135,6 +154,7 @@ export class Menu {
     if (item.onSelect) {
       audio.sfx('uiSelect');
       item.onSelect();
+      if (this.destroyed) return;
     } else if (item.onAdjust) {
       if (item.onAdjust(1)) audio.sfx('uiMove');
     }
@@ -142,8 +162,9 @@ export class Menu {
   }
 
   private update(): void {
-    if (!this.enabled) return;
+    if (this.destroyed || !this.enabled) return;
     for (const a of this.input.consumeMenu()) {
+      if (this.destroyed) return;
       if (a === 'up') this.move(-1);
       else if (a === 'down') this.move(1);
       else if (a === 'confirm') this.activate();
@@ -163,11 +184,16 @@ export class Menu {
   }
 
   setVisible(v: boolean): void {
+    if (this.destroyed) return;
     this.texts.forEach((t) => t.setVisible(v));
     this.cursor.setVisible(v && this.enabled);
   }
 
   destroy(): void {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    this.pulse?.remove();
+    this.pulse = null;
     this.texts.forEach((t) => t.destroy());
     this.cursor.destroy();
     this.scene.events.off(Phaser.Scenes.Events.UPDATE, this.update, this);

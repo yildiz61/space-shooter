@@ -193,7 +193,7 @@ Nichts bewegt sich schneller als nötig.
 1. Standardmäßig wartet die Hörerpost bis zur nächsten **Atempause**. Das ist der erste Moment, in dem keine gegnerische Kugel im Umkreis von 120 px ist und kein Bossmuster läuft (die Atempause zwischen Bossphasen zählt mit). Nach spätestens 8 s genügt ein Moment ohne Kugel im Umkreis von 80 px. Bis dahin leuchtet ein Postkarten-Icon neben „LV“. Per Option erscheint die Hörerpost sofort.
 2. 0,4 s Bandstopp: `timeScale` sinkt auf 0, die Musik leiert herunter.
 3. Drei **Hörerpostkarten** gleiten in 300 ms über eine Abdunklung aus `ink`-Dither bei 60 % herauf, jeweils 80 ms versetzt.
-   - Format 96×128, `cream` mit Rand in `peach`.
+   - Querformat-Postkarten 300×104 px (300×128 mit „Großer Text“), untereinander gestapelt, damit 16/24-px-Fähigkeitstext immer passt; `cream` mit Rand in `peach`. Bei reduzierter Bewegung blenden sie in 300 ms ohne Bewegung ein.
    - Jede Karte zeigt ein Icon (16 px), eine Briefmarke mit Sternstempel, Name, Effekt und Rang-Pips.
 4. Danach sind **Eingaben 500 ms gesperrt**, damit ein gehaltener Feuerknopf keine Karte wählt.
 5. Die gewählte Karte wird mit einem Poststempel-„Plopp“ nach oben verschickt. Danach folgt **1 s Unverwundbarkeit**.
@@ -358,7 +358,7 @@ Sterne sind gleichzeitig **Erfahrung, Bombenladung, Melodie und Sammlung**. Das 
 **Sammeln: Lauschen / Listen**
 - **Magnet:** Grundradius 36 px, Zug 260 px/s.
 - **Lauschen** (Fokus-Taste halten oder Touch-Schalter):
-  - Das Schiff fliegt mit 50 % Tempo (85 px/s) und feuert mit 50 % Rate. Die Hitbox wird sichtbar.
+  - Das Schiff fliegt mit 50 % Tempo (85 px/s) und feuert mit 50 % Rate (Chor: volle Rate, der Fächer schließt sich auf ein Viertel). Die Hitbox wird sichtbar.
   - Die Antenne öffnet einen **Empfangskegel** nach oben: ±16°, 240 px lang, dazu 64 px Radius rund ums Schiff.
   - Sterne im Kegel gleiten mit 220 px/s heran.
   - Der Kegel ist als Fächer in `lampAmber` bei 6 % sichtbar.
@@ -404,12 +404,14 @@ Sterne sind gleichzeitig **Erfahrung, Bombenladung, Melodie und Sammlung**. Das 
 
 **Ökonomie.** Das ist ein Datenziel, ein Test prüft es mit ±10 % Toleranz.
 
-| Stage | Basis-Sternwert | Erwartet (75 % gefangen, Kette Ø ×1,2) | Level am Ende | Schlaflieder aus dem Messer |
+| Stage | Basis-Sternwert | Erwartet (75 % gefangen, Kette Ø ×1,2, mit Umwandlungen) | Level am Ende | Schlaflieder aus dem Messer |
 |---|---|---|---|---|
-| A1 | 470 | ≈ 420 | 5 | ≈ 1,8 |
-| A2 | 580 | ≈ 520 | 7 | ≈ 2,2 |
-| B1 | 690 | ≈ 620 | 9 | ≈ 2,6 |
-| B2 | 800 | ≈ 720 | 11 | ≈ 3,0 |
+| A1 | 330 | ≈ 390 | 5 | ≈ 1,6 |
+| A2 | 460 | ≈ 540 | 7 | ≈ 2,3 |
+| B1 | 506 | ≈ 600 | 9 | ≈ 2,5 |
+| B2 | 557 | ≈ 645 | 10 | ≈ 2,7 |
+
+Der Basis-Sternwert ist alles, was die Daten einer Stage freigeben, wenn jeder Gegner beruhigt und nichts verpasst wird: Wellen-Drops (mit der Stage skaliert, §7), drei Wünschlinge, die Sternschnuppe, Mid-Boss, Boss und der Partner des Doppel-Mixtapes (5 Sternstaub). Dazu kommen je nach Spiel etwa 100–160 umgewandelte Kugeln pro Stage (Schlaflieder, beruhigte Bosse); „Erwartet“ rechnet sie mit ein (`tests/economy.test.ts`).
 
 Mit dem Bonus für ein vollständiges Sternbild ergibt das **etwa 2–4 Schlaflieder pro Stage** bei höchstens 3 gleichzeitig.
 
@@ -454,7 +456,7 @@ Alle Waffen kommen aus der Klang- und Radiowelt. Jeder Buchstabe gilt im Deutsch
 |---|---|---|---|---|---|
 | – | **Summen / Hum** (Start) | Basis | 2 Striche ±5 px, 8 Salven/s, 4 Schaden, 420 px/s → **64 DPS** | – | – |
 | **W** | **Welle / Wave** | Allrounder | 2 Noten auf gegenläufigen Sinusbahnen (Amplitude 16 px, Wellenlänge 96 px), 8/s, 6 Schaden → 96 (Einzelziel ≈ 90) | zusätzlich eine Mittelnote: 3 Noten, 8/s, 6 Schaden → 144 | 5 Noten (2 mit Amplitude 16, 2 mit 30, 1 mittig), 8/s, 5 Schaden → 200 (Einzelziel ≈ 160), 60 px breit |
-| **C** | **Chor / Chorus** | Fächer gegen Gruppen | 3er-Fächer ±12°, 6/s, 6 Schaden → 108 | 5er ±22°, 6/s, 5 Schaden → 150 | 7er ±30°, 6/s, 4 Schaden → 168. **Beim Lauschen halbiert sich der Winkel.** |
+| **C** | **Chor / Chorus** | Fächer gegen Gruppen | 3er-Fächer ±12°, 6/s, 6 Schaden → 108 | 5er ±22°, 6/s, 5 Schaden → 150 | 7er ±30°, 6/s, 4 Schaden → 168. **Der Fächer schließt sich beim Lauschen auf ein Viertel, bei voller Rate.** |
 | **E** | **Echo / Echo** | Zielsuchend (hilft bei Barrierefreiheit) | 2 Pings alle 0,25 s (8/s), 11 Schaden → 88. Drehen 220°/s, 260 px/s, leben 2,5 s | 12/s, 10 Schaden → 120 | 16/s, 9 Schaden, durchschlägt 1 Ziel → 144 |
 | **B** | **Bass / Bass** | Kurze Distanz, viel Kraft | Pulse 28 px breit, 4/s, 28 Schaden, Reichweite 190 px → 112 | 36 px, 4/s, 34 Schaden, 220 px → 136 | 44 px, 4,5/s, 40 Schaden, 250 px; jeder Puls verwandelt bis zu 2 Kugeln in Sternstaub → 180 |
 | **O** | **Orgel / Organ** | Durchschlagender Strahl | 6 px breit, 20 Ticks/s à 5 Schaden → 100; trifft alles in der Linie; das Schiff ist beim Feuern 15 % langsamer | 10 px, 6 Schaden pro Tick → 120 | 14 px, 8 Schaden pro Tick → 160 |
@@ -477,7 +479,7 @@ Alle Waffen kommen aus der Klang- und Radiowelt. Jeder Buchstabe gilt im Deutsch
 ## 7. Gegner: das Rauschen
 
 **Regeln für alle Gegner**
-- **Skalierung:** HP × (1 + 0,25 × Stage-Index). Der Index ist 0 für A1 und 3 für B2.
+- **Skalierung:** HP × (1 + 0,25 × Stage-Index), Drops × (1 + 0,25 × Stage-Index); der Mehrwert kommt als ganze Sterne (Wert 5), wo es geht. Der Index ist 0 für A1 und 3 für B2.
 - **Telegraph:** mindestens 0,6 s vor jedem Schuss.
 - **Feuersperren:** keine Schüsse in den ersten 0,8 s auf dem Bild und keine unterhalb von y 480. Gezielte Schüsse starten mindestens 110 px vom Spieler entfernt.
 - **Anzahl:** höchstens 12 Gegner gleichzeitig (6, wenn ein Boss da ist), höchstens 3 feuernde Typen, höchstens 1 Rückkopplung und höchstens 2 Zischer.
@@ -525,7 +527,7 @@ Alle Waffen kommen aus der Klang- und Radiowelt. Jeder Buchstabe gilt im Deutsch
 
 ### A1, Mid-Boss: Quietschschüssel / Squeaky Dish (`squeaky_dish`)
 **2400 HP, 48×40.** Eine Satellitenschüssel mit einem verschlafenen Auge und gestreiften Solarflügeln.
-- **P1:** Pendelt auf y 110 zwischen x 90 und 270 (30 px/s). Alle 2,4 s glimmt die Schüssel 0,8 s, dann feuert sie einen gezielten 5er-Fächer ±20° (`orb`, 85 px/s). Peak 15.
+- **P1:** Pendelt auf y 110 zwischen x 90 und 270 (20 px/s, kurze Rast an den Enden). Alle 2,4 s glimmt die Schüssel 0,8 s, dann feuert sie einen gezielten 5er-Fächer ±20° (`orb`, 85 px/s). Peak 15.
 - **P2 (unter 50 %):** Eine Rauschspirale, 3 s an und 2 s Pause. 2 Arme feuern je 1 `orb` alle 0,25 s, je +18°, mit 70 px/s. Sicher sind die 36°-Keile zwischen den Armen. Peak 28.
 - **Beruhigt:** Die Schüssel kippt nach hinten wie ein Kopfkissen und gibt ihren Wunschstern frei.
 
@@ -565,7 +567,7 @@ Alle Waffen kommen aus der Klang- und Radiowelt. Jeder Buchstabe gilt im Deutsch
 
 ### B1, Mid-Boss: Mokka / Moka (`moka`)
 **3900 HP, 40×56.** Eine achteckige Espressokanne mit Dampfkringeln.
-- **P1 „Bohnen“:** Alle 2,0 s fliegen 6 `orb` im Bogen: vy −120, vx ±20–80, Schwerkraft 90 px/s², Endtempo 110 px/s. Am höchsten Punkt sind die Bögen gut lesbar. Peak 18.
+- **P1 „Bohnen“:** Alle 2,0 s fliegen 6 `orb` im Bogen: Richtung aus vy −120 und vx ±20–80, Starttempo höchstens das Endtempo 110 px/s, Schwerkraft 90 px/s². Am höchsten Punkt sind die Bögen gut lesbar. Peak 18.
 - **P2 „Pfeifen“ (unter 50 %):** Erst 1,0 s Pfeifen, dabei hellt der Dampf auf. Dann zwei Ringe aus 14 `orb` mit 80 px/s, 0,6 s nacheinander, der zweite um 12,9° versetzt. Das wiederholt sich alle 3,2 s. Peak 38.
 - **Beruhigt:** Die Kanne **wird entkoffeiniert**. Ihre Farbe geht von dunkler Röstung zu Milchkaffee, der Dampf legt sich, sie gähnt und schenkt den Wunschstern aus.
 
@@ -583,7 +585,7 @@ Alle Waffen kommen aus der Klang- und Radiowelt. Jeder Buchstabe gilt im Deutsch
 - **Beruhigt:** Der Wecker nickt mitten im Klingeln ein. Er wird zum Sternbild **Die Uhr / The Clock**.
 
 ### B2, Mid-Boss: Ohrwurm / Earworm (`earworm`)
-**5000 HP.** Ein Kopf (16 px) mit verschlafenem Gesicht und 6 Segmenten aus kleinen Schallplatten (je 14 px). Die Segmente nehmen nur 30 % Schaden. Wie das Lied, das nachts nicht aus dem Kopf geht, wiederholt sich sein Muster exakt.
+**5000 HP.** Ein Kopf (16 px) mit verschlafenem Gesicht und 6 Segmenten aus kleinen Schallplatten (je 14 px). Die Segmente nehmen nur 60 % Schaden. Wie das Lied, das nachts nicht aus dem Kopf geht, wiederholt sich sein Muster exakt.
 - **P1 „Endlosschleife“:**
   - Er fliegt eine feste Acht mit 6 s Periode im oberen Drittel.
   - Alle 0,5 s glimmt das nächste Segment 0,6 s und feuert dann 2 `petal` (±10°) nach unten mit 80 px/s.
@@ -681,13 +683,16 @@ interface SaveV1 {
     reducedMotion: 'auto'|'on'|'off'; sway: boolean; bulletHue: 'rose'|'sky'|'cream'; hitbox: 'always'|'listen'|'never';
     autoFire: boolean; levelUpTiming: 'breather'|'now'; gameSpeed: 0.7|0.85|1; difficulty: 'cozy'|'lofi'|'nightshift';
     guardianWish: boolean; pauseOnBlur: boolean; integerScale: boolean; largeText: boolean; vibration: boolean;
-    tapeWow: boolean; dust: boolean; mono: boolean; touchSensitivity: number };
+    tapeWow: boolean; dust: boolean; mono: boolean; touchSensitivity: number; livery: 'standard'|'cream'|'deep' };
   meta: { lifetimeStarlight: number; reach: number; unlocks: string[] };
-  sky: { stagesReached: number; constellations: Record<'crescent'|'reel'|'clock'|'sleeper', { earned: boolean; gold: boolean; nodes: number }>;
+  // nodes: 6-bit mask of the lit nodes of the brightest night (not a count); nodeMask marks such saves,
+  // an older save's node count n is read as the first n nodes
+  sky: { stagesReached: number; nodeMask?: true; constellations: Record<'crescent'|'reel'|'clock'|'sleeper', { earned: boolean; gold: boolean; nodes: number }>;
          midStars: Record<'squeaky_dish'|'drizzle'|'moka'|'earworm', boolean> };
   resume: null | { stage: string; checkpoint: 'start'|'midboss'|'boss'; level: number; xp: number; perks: Record<string, number>;
     weapon: string; weaponLevel: 1|2|3; signal: number; maxSignal: number; lullabies: number; lullabyMeter: number;
-    seed: number; rerollsLeft: number; failsAtCheckpoint: number };
+    seed: number; rerollsLeft: number; failsAtCheckpoint: number;
+    earned?: { id: string; gold: boolean }[]; pendingLevelUps?: number; constellationMask?: number };
 }
 ```
 

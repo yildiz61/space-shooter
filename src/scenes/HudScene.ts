@@ -1,6 +1,6 @@
 import Phaser from 'phaser';
 import { DEPTH, GAME_W } from '../config';
-import { listen } from '../core/bus';
+import { bus, listen } from '../core/bus';
 import { InputController } from '../core/input';
 import { currentLang, t } from '../core/i18n';
 import { reducedMotion, settings } from '../core/settings';
@@ -8,12 +8,31 @@ import { audio } from '../audio/AudioDirector';
 import { CONSTELLATIONS } from '../data/constellations';
 import { RichText, uiPx } from '../ui/RichText';
 import { installDisplay, rotateHintVisible } from '../ui/display';
+import { stackCenters, xpBarStart } from '../ui/layout';
 import { PALETTE, textStyle } from '../theme/theme';
 import type { GameScene } from './GameScene';
 
 const HUD_ALPHA = 0.7;
 const FADE_RADIUS = 48;
 const FADE_ALPHA = 0.35;
+/** Messages stack downward from here, each below the full height of the one before (wrapped lines too). */
+const MSG_TOP = 248;
+const MSG_GAP = 6;
+/** Right end of the XP bar (the harmony multiplier starts at 268). */
+const XP_RIGHT = 264;
+
+const DEFAULT_STATE = {
+  signal: 3, max: 3, mask: 0, cid: 'crescent', xp: 0, need: 30, level: 1, pending: 0,
+  letter: '', wlevel: 1, lull: 1, lullMax: 3, meter: 0, chain: 0, mult: 1, boss: false, bossFrac: 1,
+};
+
+interface HudMsg {
+  text: Phaser.GameObjects.Text;
+  until: number;
+  /** Fading out: keeps its place until it is gone, so nothing slides under it. */
+  leaving: boolean;
+  move: Phaser.Tweens.Tween | null;
+}
 
 interface Fadable {
   objs: Phaser.GameObjects.GameObject[];
@@ -44,17 +63,16 @@ export class HudScene extends Phaser.Scene {
   private bossG!: Phaser.GameObjects.Graphics;
   private bossMoon!: Phaser.GameObjects.Image;
   private bossName!: Phaser.GameObjects.Text;
-  private msgs: { text: Phaser.GameObjects.Text; until: number }[] = [];
+  private msgs: HudMsg[] = [];
   private msgQueue: { text: string; ms: number }[] = [];
   private fadables: Fadable[] = [];
   private touchUi: Phaser.GameObjects.GameObject[] = [];
   private listenBtn!: Phaser.GameObjects.Container;
   private lullabyBtn!: Phaser.GameObjects.Container;
   private lullabyCount!: Phaser.GameObjects.Text;
-  private state = {
-    signal: 3, max: 3, mask: 0, cid: 'crescent', xp: 0, need: 30, level: 1, pending: 0,
-    letter: '', wlevel: 1, lull: 1, lullMax: 3, meter: 0, chain: 0, mult: 1, boss: false, bossFrac: 1,
-  };
+  private listenBg!: Phaser.GameObjects.Arc;
+  private listenIcon!: Phaser.GameObjects.Image;
+  private state = { ...DEFAULT_STATE };
   private listenOn = false;
 
   constructor() {
@@ -69,6 +87,9 @@ export class HudScene extends Phaser.Scene {
 
   create(): void {
     installDisplay(this.game);
+    // the scene object outlives stop / restart: start from defaults, then ask the game for its state
+    this.state = { ...DEFAULT_STATE };
+    this.listenOn = false;
     this.msgs = [];
     this.msgQueue = [];
     this.fadables = [];
@@ -97,7 +118,7 @@ export class HudScene extends Phaser.Scene {
     this.pipsG = this.add.graphics().setDepth(d);
     this.fadables.push({ objs: [this.badge, this.pipsG], x: 4, y: 610, w: 50, h: 26 });
     // LV + XP (60–264, 614–626)
-    this.lv = this.add.text(60, 620, '', textStyle('label')).setOrigin(0, 0.5).setDepth(d);
+    this.lv = this.add.text(60, 620, '', textStyle('label', { fontSize: uiPx(16) })).setOrigin(0, 0.5).setDepth(d);
     this.mailIcon = this.add.image(0, 620, 'icon_postcard').setDepth(d).setVisible(false);
     this.xpG = this.add.graphics().setDepth(d);
     this.fadables.push({ objs: [this.lv, this.mailIcon, this.xpG], x: 56, y: 608, w: 212, h: 24 });
@@ -182,6 +203,8 @@ export class HudScene extends Phaser.Scene {
     this.drawXp();
     this.drawWeapon();
     this.drawMoons();
+    // the game pushed its state before these listeners existed (launch / restart run after its create)
+    bus.emit('hud:refresh', undefined);
   }
 
   private pauseGame(): void {
@@ -193,15 +216,12 @@ export class HudScene extends Phaser.Scene {
   private makeTouchButtons(): void {
     const d = DEPTH.HUD;
     // listen toggle (8, 552) 48×48
-    const lbg = this.add.circle(0, 0, 22, PALETTE.velvet, 0.6).setStrokeStyle(1, PALETTE.smoke);
-    const licon = this.add.image(0, 0, 'icon_antenna').setScale(2);
-    this.listenBtn = this.add.container(32, 576, [lbg, licon]).setDepth(d).setSize(48, 48).setInteractive();
-    this.listenBtn.on('pointerdown', () => {
-      this.listenOn = !this.listenOn;
-      lbg.setStrokeStyle(1, this.listenOn ? PALETTE.seaGlass : PALETTE.smoke);
-      const g = this.game_;
-      if (g) g.touchListen = this.listenOn;
-    });
+    this.listenBg = this.add.circle(0, 0, 22, PALETTE.velvet, 0.6);
+    this.listenIcon = this.add.image(0, 0, 'icon_antenna').setScale(2);
+    this.listenBtn = this.add.container(32, 576, [this.listenBg, this.listenIcon]).setDepth(d).setSize(48, 48).setInteractive();
+    this.listenBtn.on('pointerdown', () => this.setListen(!this.listenOn));
+    // a new HUD (new stage, rewind, new run) starts with listening off on both sides
+    this.setListen(false);
     // lullaby button (296, 548) 56×56
     const mbg = this.add.circle(0, 0, 26, PALETTE.velvet, 0.6).setStrokeStyle(1, PALETTE.smoke);
     const micon = this.add.image(-4, 0, 'icon_moon').setScale(2);
@@ -218,6 +238,20 @@ export class HudScene extends Phaser.Scene {
     g?.inputCtl?.addTouchExclusion(new Phaser.Geom.Rectangle(8, 552, 48, 48));
     g?.inputCtl?.addTouchExclusion(new Phaser.Geom.Rectangle(296, 544, 56, 56));
     g?.inputCtl?.addTouchExclusion(new Phaser.Geom.Rectangle(316, 0, 44, 44));
+  }
+
+  /** The touch listen switch: ON is a filled sea-glass button with a tinted antenna (static, no blink). */
+  private setListen(on: boolean): void {
+    this.listenOn = on;
+    if (on) {
+      this.listenBg.setFillStyle(PALETTE.seaGlass, 0.35).setStrokeStyle(2, PALETTE.seaGlass);
+      this.listenIcon.setTint(PALETTE.seaGlass);
+    } else {
+      this.listenBg.setFillStyle(PALETTE.velvet, 0.6).setStrokeStyle(1, PALETTE.smoke);
+      this.listenIcon.clearTint();
+    }
+    const g = this.game_;
+    if (g) g.touchListen = on;
   }
 
   // ---------------------------------------------------------------- drawing
@@ -250,12 +284,14 @@ export class HudScene extends Phaser.Scene {
   private drawXp(): void {
     const { xp, need, level, pending } = this.state;
     this.lv.setText(`${t('lv')} ${level}`);
-    const x0 = 96;
-    const w = 168;
+    // the bar starts after the measured label (LV 12, large text) and after the pending-mail postcard
+    let x0 = xpBarStart(this.lv.x + this.lv.width, 96);
+    this.mailIcon.setVisible(pending > 0).setPosition(x0 + 6, 620);
+    if (pending > 0) x0 += 16;
+    const w = Math.max(16, XP_RIGHT - x0);
     const g = this.xpG.clear();
     g.fillStyle(PALETTE.velvet, 1).fillRect(x0, 618, w, 4);
     g.fillStyle(PALETTE.seaGlass, 1).fillRect(x0, 618, Math.round((w * Math.min(xp, need)) / Math.max(1, need)), 4);
-    this.mailIcon.setVisible(pending > 0).setPosition(this.lv.x + this.lv.width + 10, 620);
   }
 
   private drawWeapon(): void {
@@ -294,24 +330,56 @@ export class HudScene extends Phaser.Scene {
     this.bossMoon.setFrame(Math.min(7, Math.floor((1 - f) * 8)));
   }
 
+  // ---------------------------------------------------------------- messages
+
+  /** Bottom edge of the message stack (where the next message starts). */
+  private msgsBottom(): number {
+    let y = MSG_TOP;
+    for (const m of this.msgs) y += m.text.height + MSG_GAP;
+    return y;
+  }
+
+  /** Stacks the messages top-down by their real heights (a wrapped message takes two lines of room). */
+  private layoutMsgs(): void {
+    const ys = stackCenters(this.msgs.map((m) => m.text.height), MSG_TOP, MSG_GAP);
+    this.msgs.forEach((m, i) => {
+      const to = ys[i];
+      if (m.text.y === to) return;
+      m.move?.remove();
+      m.move = null;
+      if (reducedMotion()) m.text.setY(to);
+      else m.move = this.tweens.add({ targets: m.text, y: to, duration: 250, ease: 'Sine.easeInOut' });
+    });
+  }
+
   // ---------------------------------------------------------------- frame
 
   override update(time: number): void {
-    // messages: ≤ 2 visible, each ≥ 2 s
-    for (let i = this.msgs.length - 1; i >= 0; i--) {
-      const m = this.msgs[i];
-      if (time >= m.until) {
-        const txt = m.text;
-        this.tweens.add({ targets: txt, alpha: 0, duration: 300, onComplete: () => txt.destroy() });
-        this.msgs.splice(i, 1);
-      }
+    // messages: ≤ 2 visible, each ≥ 2 s; a leaving one fades in place, then the rest close up
+    for (const m of this.msgs) {
+      if (m.leaving || time < m.until) continue;
+      m.leaving = true;
+      this.tweens.add({
+        targets: m.text,
+        alpha: 0,
+        duration: 300,
+        onComplete: () => {
+          m.move?.remove();
+          m.text.destroy();
+          this.msgs = this.msgs.filter((o) => o !== m);
+          this.layoutMsgs();
+        },
+      });
     }
-    while (this.msgQueue.length && this.msgs.length < 2) {
+    let shown = this.msgs.filter((m) => !m.leaving).length;
+    while (this.msgQueue.length && shown < 2) {
       const q = this.msgQueue.shift()!;
-      const y = 260 + this.msgs.length * 24;
-      const txt = this.add.text(GAME_W / 2, y, q.text, textStyle('menu', { fontSize: uiPx(24), align: 'center', wordWrap: { width: 320 } })).setOrigin(0.5).setDepth(DEPTH.HUD + 1).setAlpha(0);
+      const txt = this.add.text(GAME_W / 2, 0, q.text, textStyle('menu', { fontSize: uiPx(24), align: 'center', wordWrap: { width: 320 } })).setOrigin(0.5).setDepth(DEPTH.HUD + 1).setAlpha(0);
+      // a new line appears in its own place below the others (no slide), then fades in
+      txt.setY(Math.round(this.msgsBottom() + txt.height / 2));
       this.tweens.add({ targets: txt, alpha: 0.9, duration: reducedMotion() ? 1 : 300 });
-      this.msgs.push({ text: txt, until: time + q.ms });
+      this.msgs.push({ text: txt, until: time + q.ms, leaving: false, move: null });
+      shown++;
     }
     // fade elements near the ship
     const g = this.game_;
@@ -325,7 +393,9 @@ export class HudScene extends Phaser.Scene {
       }
       for (const o of f.objs) (o as unknown as Phaser.GameObjects.Components.Alpha).setAlpha(a);
     }
-    for (const o of this.touchUi) (o as Phaser.GameObjects.Container).setVisible(InputController.touchSeen);
+    // the touch buttons step aside while the game is paused (listener mail, tea break)
+    const playing = !!g && g.scene.isActive();
+    for (const o of this.touchUi) (o as Phaser.GameObjects.Container).setVisible(InputController.touchSeen && playing);
     // a phone turned sideways shows the rotate hint (DOM); the game waits in a tea break meanwhile
     if (rotateHintVisible()) this.pauseGame();
   }

@@ -16,7 +16,8 @@ export interface SpawnRequest {
 export interface DirectorHooks {
   /** Tries to spawn; returns false if the cap / bullet budget is full (the director retries). */
   spawn: (req: SpawnRequest) => boolean;
-  message: (text: Bilingual) => void;
+  /** A stage hint; `variants` carries the touch / gamepad wording (DESIGN.md §12). */
+  message: (text: Bilingual, variants?: { touch?: Bilingual; pad?: Bilingual }) => void;
   tea: () => void;
   mixtape: () => void;
   doubleMixtape: () => void;
@@ -38,6 +39,17 @@ interface Pending {
 const CARD_SEC = 3;
 const PREMID_SEC = 6;
 const BREATHER_SEC = 4;
+/**
+ * §10 target lengths per stage index (mid-boss, boss, calm + postcard): the station clock runs
+ * from clockStart to clockEnd over the stage's nominal length, so each stage ends at the next one's start.
+ */
+const CLOCK_TARGETS: readonly { mid: number; boss: number; calm: number }[] = [
+  { mid: 30, boss: 65, calm: 8 },
+  { mid: 30, boss: 70, calm: 8 },
+  { mid: 30, boss: 75, calm: 8 },
+  { mid: 32, boss: 95, calm: 20 },
+];
+const clockTargets = (index: number) => CLOCK_TARGETS[Math.max(0, Math.min(CLOCK_TARGETS.length - 1, index))];
 
 /**
  * Plays one stage: card → waves I → guaranteed mixtape → mid-boss → waves II (shooting star at 50 %)
@@ -83,7 +95,7 @@ export class StageDirector {
       this.waveT = total;
       this.wishIdx = 3;
       this.shootingDone = true;
-      this.elapsed = CARD_SEC + total + PREMID_SEC + 35;
+      this.elapsed = CARD_SEC + total + PREMID_SEC + clockTargets(stage.index).mid;
       this.enter('breather');
     } else {
       this.enter('card');
@@ -109,11 +121,17 @@ export class StageDirector {
     return this.section === 'wavesA' || this.section === 'wavesB';
   }
 
-  /** The station clock label, e.g. "A1 · 23:42". */
+  /** The stage's nominal length in seconds (§10 targets), over which the station clock runs. */
+  get nominalSec(): number {
+    const st = this.stage;
+    const tg = clockTargets(st.index);
+    return CARD_SEC + st.wavesADuration + PREMID_SEC + tg.mid + st.wavesBDuration + BREATHER_SEC + tg.boss + tg.calm;
+  }
+
+  /** The station clock label, e.g. "A1 · 23:42". A long fight simply holds the clock at the stage's end time. */
   get clockLabel(): string {
     const st = this.stage;
-    const nominal = CARD_SEC + st.wavesADuration + PREMID_SEC + 35 + st.wavesBDuration + BREATHER_SEC + 70 + 8;
-    const k = Math.min(0.98, this.elapsed / nominal);
+    const k = Math.min(1, this.elapsed / this.nominalSec);
     const mins = Math.floor(st.clockStart + (st.clockEnd - st.clockStart) * k);
     const h = Math.floor(mins / 60) % 24;
     const m = mins % 60;
@@ -122,8 +140,7 @@ export class StageDirector {
 
   update(dt: number): void {
     this.t += dt;
-    if (this.section !== 'mid' && this.section !== 'boss' && this.section !== 'done') this.elapsed += dt;
-    else this.elapsed += dt * 0.5;
+    this.elapsed += dt;
     switch (this.section) {
       case 'card':
         if (this.t >= CARD_SEC) this.enter('wavesA');
@@ -176,7 +193,7 @@ export class StageDirector {
   private fire(ev: SpawnEvent): void {
     switch (ev.type) {
       case 'message':
-        this.hooks.message(ev.text);
+        this.hooks.message(ev.text, ev);
         break;
       case 'tea':
         this.hooks.tea();

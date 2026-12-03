@@ -33,7 +33,7 @@ export const WEAPONS: Record<string, WeaponDef> = {
     id: 'chorus',
     letter: 'C',
     name: { de: 'Chor', en: 'Chorus' },
-    blurb: { de: 'Ein Fächer gegen Gruppen.', en: 'A fan against groups.' },
+    blurb: { de: 'Ein Fächer gegen Gruppen. Lauschen bündelt den Chor.', en: 'A fan against groups. Listening focuses the choir.' },
     pattern: 'spread',
     texture: 'shot_chorus',
     levels: [

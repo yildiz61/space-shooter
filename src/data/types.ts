@@ -152,7 +152,16 @@ export type SpawnEvent =
       stagger?: number;
       y?: number;
     }
-  | { at: number; type: 'message'; text: Bilingual }
+  | {
+      at: number;
+      type: 'message';
+      /** Keyboard wording (and the fallback for every other device). */
+      text: Bilingual;
+      /** Wording for touch players (DESIGN.md §12: in-game hints follow the device in use). */
+      touch?: Bilingual;
+      /** Wording for gamepad players. */
+      pad?: Bilingual;
+    }
   | { at: number; type: 'tea' };
 
 export interface ConstellationDef {

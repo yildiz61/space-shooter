@@ -22,6 +22,8 @@ async function boot(): Promise<void> {
     scale: {
       mode: Phaser.Scale.FIT,
       autoCenter: Phaser.Scale.CENTER_BOTH,
+      // fullscreen takes the whole page: #game keeps its CSS scanlines and #rotate-hint can still show
+      fullscreenTarget: document.documentElement,
     },
     fps: { target: 60, smoothStep: true },
     scene: SCENES,

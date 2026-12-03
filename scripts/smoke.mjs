@@ -14,7 +14,6 @@ import { readFile } from 'node:fs/promises';
 
 const out = process.argv[2] || 'smoke.png';
 const waitMs = Number(process.argv[3] || 2500);
-const port = 4174 + Math.floor(Math.random() * 500);
 // Tiny static server for dist/ (avoids Vite's preview command lock and orphaned processes).
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.woff2': 'font/woff2', '.woff': 'font/woff', '.png': 'image/png', '.svg': 'image/svg+xml', '.json': 'application/json' };
 const root = path.resolve('dist');
@@ -32,7 +31,9 @@ const server = http.createServer(async (req, res) => {
     res.end('not found');
   }
 });
-await new Promise((r) => server.listen(port, '127.0.0.1', r));
+// port 0: the OS picks a free port (a random pick could hit one Chromium refuses, e.g. 4190)
+await new Promise((r) => server.listen(0, '127.0.0.1', r));
+const { port } = server.address();
 
 const browser = await chromium.launch({ args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--autoplay-policy=no-user-gesture-required'] });
 const page = await browser.newPage({ viewport: { width: 540, height: 900 } });

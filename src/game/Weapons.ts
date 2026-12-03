@@ -97,7 +97,8 @@ export class WeaponSystem {
     this.hideBeam();
     this.cooldown -= dtMs;
     if (!firing || this.cooldown > 0) return false;
-    const rate = ctx.fireRateMul * (ctx.listening ? 0.5 : 1);
+    // listening fires at half rate (§5); the chorus instead keeps its rate and closes its fan (§6)
+    const rate = ctx.fireRateMul * (ctx.listening && def.pattern !== 'spread' ? 0.5 : 1);
     this.cooldown += L.cooldown / Math.max(0.2, rate);
     if (this.cooldown < 0) this.cooldown = 0;
     this.volley++;
@@ -119,7 +120,8 @@ export class WeaponSystem {
         break;
       }
       case 'spread': {
-        const half = Phaser.Math.DegToRad(L.spread / 2) * (ctx.listening ? 0.5 : 1);
+        // listening focuses the choir to a quarter of the fan, so it still reaches a boss from below
+        const half = Phaser.Math.DegToRad(L.spread / 2) * (ctx.listening ? 0.25 : 1);
         for (let i = 0; i < L.count; i++) {
           const a = -Math.PI / 2 + (L.count === 1 ? 0 : -half + (2 * half * i) / (L.count - 1));
           const s = this.spawn(tex, x, y - 8, 'straight', def.id, { vx: Math.cos(a) * L.speed, vy: Math.sin(a) * L.speed, damage: dmg, r: 3, life: 1.4 });

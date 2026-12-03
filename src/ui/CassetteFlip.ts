@@ -5,6 +5,7 @@ import { reducedMotion } from '../core/settings';
 import { audio } from '../audio/AudioDirector';
 import { canvasTexture } from '../gfx/pixelart';
 import { PALETTE, hex, textStyle } from '../theme/theme';
+import { uiPx } from './RichText';
 
 /** 5×7 side letters, drawn at 2× on the cassette label. */
 const SIDE_GLYPH: Record<'A' | 'B', string[]> = {
@@ -77,7 +78,7 @@ export function showCassetteFlip(scene: Phaser.Scene, onDone: () => void): void 
   const veil = scene.add.tileSprite(0, 0, GAME_W, GAME_H, 'dither_ink').setOrigin(0).setDepth(d).setAlpha(0);
   const tape = scene.add.image(cx, cy, 'flip_cassette_A').setScale(SCALE).setDepth(d + 1).setAlpha(0);
   const tapeB = scene.add.image(cx, cy, 'flip_cassette_B').setScale(SCALE).setDepth(d + 1).setAlpha(0);
-  const caption = scene.add.text(cx, cy + CH + 18, t('flip_tape'), textStyle('body', { fontSize: '20px', color: 'rgba(251,240,218,0.8)' })).setOrigin(0.5).setDepth(d + 1).setAlpha(0);
+  const caption = scene.add.text(cx, cy + CH + 18, t('flip_tape'), textStyle('body', { fontSize: uiPx(20), color: 'rgba(251,240,218,0.8)' })).setOrigin(0.5).setDepth(d + 1).setAlpha(0);
   const sideB = scene.add.text(cx, cy + CH + 18, t('side_b'), textStyle('heading', { color: hex(PALETTE.cream) })).setOrigin(0.5).setDepth(d + 1).setAlpha(0);
   const all = [veil, tape, tapeB, caption, sideB];
   let finished = false;
@@ -98,7 +99,9 @@ export function showCassetteFlip(scene: Phaser.Scene, onDone: () => void): void 
     scene.tweens.add({ targets: [tape, caption], alpha: 1, duration: 300 });
     scene.time.delayedCall(900, () => {
       scene.tweens.add({ targets: [tape, caption], alpha: 0, duration: 300 });
-      scene.tweens.add({ targets: [tapeB, sideB], alpha: 1, duration: 300 });
+      scene.tweens.add({ targets: tapeB, alpha: 1, duration: 300 });
+      // the caption and "SIDE B" share one spot: the new words come only once the old ones are gone
+      scene.tweens.add({ targets: sideB, alpha: 1, duration: 200, delay: 300 });
       audio.sfx('uiSelect');
       audio.tapeStop(false);
     });
@@ -134,14 +137,16 @@ export function showCassetteFlip(scene: Phaser.Scene, onDone: () => void): void 
             onComplete: () => {
               audio.sfx('uiSelect');
               audio.tapeStop(false);
-              scene.tweens.add({ targets: caption, alpha: 0, duration: 200 });
-              scene.tweens.add({ targets: sideB, alpha: 1, duration: 250 });
+              // one after the other: caption and "SIDE B" share one spot and must never overprint
+              scene.tweens.add({ targets: caption, alpha: 0, duration: 200, onComplete: () => {
+                scene.tweens.add({ targets: sideB, alpha: 1, duration: 250 });
+              } });
             },
           },
           // a one-pixel settle, then hold
           { y: cy + 1, duration: 60, yoyo: true },
         ],
-        onComplete: () => fadeOutAll(500),
+        onComplete: () => fadeOutAll(700),
       });
     },
   });

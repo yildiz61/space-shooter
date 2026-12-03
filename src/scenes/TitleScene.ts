@@ -1,19 +1,21 @@
 import Phaser from 'phaser';
 import { BaseScene } from './BaseScene';
 import { GAME_H, GAME_W } from '../config';
-import { t } from '../core/i18n';
+import { t, tr } from '../core/i18n';
 import { audio } from '../audio/AudioDirector';
 import { save } from '../core/save';
+import { loadJson, saveJson } from '../core/storage';
 import { reducedMotion } from '../core/settings';
 import { InputController } from '../core/input';
 import { Background } from '../gfx/Background';
 import { placeHut } from '../gfx/hut';
 import { PostFx } from '../gfx/postfx';
-import { installDisplay } from '../ui/display';
+import { installDisplay, toggleFullscreen } from '../ui/display';
 import { uiPx } from '../ui/RichText';
 import { Menu, type MenuItem } from '../ui/Menu';
 import { CONSTELLATIONS } from '../data/constellations';
 import { STAGES } from '../data/stages';
+import { WEAPONS } from '../data/weapons';
 import { run } from '../game/RunState';
 import { PALETTE, THEME, hex, textStyle } from '../theme/theme';
 import type { GameSceneData } from './GameScene';
@@ -30,6 +32,26 @@ const STATIONS = [89.6, 93.4, 97.8, 102.2, 106.4];
 /** The station dial (§3: 300×24, 88–108). The scale is inset so "88" and "108" sit inside the frame. */
 const DIAL = { x: 30, y: 372, w: 300, h: 24, inset: 20 };
 const freqToX = (f: number) => Math.round(DIAL.x + DIAL.inset + ((f - 88) / 20) * (DIAL.w - 2 * DIAL.inset));
+/** Reach 3 "Mixtape-Start" (§9): the tapes a run may begin with (Hum = the usual start). */
+const START_TAPES = ['hum', 'wave', 'chorus', 'echo'] as const;
+
+/**
+ * Reach 4 "Mitternachtsfassung und Morgenhimmel" (§9): every other launch of the game the title plays
+ * the midnight mix under a morning-tinted sky. Decided once per page session, so coming back from the
+ * Knobs or the Night Sky never switches the song.
+ */
+let midnightSession: boolean | null = null;
+function isMidnightSession(): boolean {
+  if (midnightSession === null) {
+    midnightSession = false;
+    if (save.has('midnight_mix')) {
+      const last = loadJson('starhush.title.v1', { midnight: false });
+      midnightSession = !last.midnight;
+      saveJson('starhush.title.v1', { midnight: midnightSession });
+    }
+  }
+  return midnightSession;
+}
 
 /**
  * Title (DESIGN.md §3 "Titelbild"): the radio hut on its pebble moon under every constellation earned
@@ -38,6 +60,8 @@ const freqToX = (f: number) => Math.round(DIAL.x + DIAL.inset + ((f - 88) / 20) 
 export class TitleScene extends BaseScene {
   private bg!: Background;
   private menu: Menu | null = null;
+  /** The Reach 3 mixtape chooser, open on top of the hidden main menu. */
+  private picker: { menu: Menu; heading: Phaser.GameObjects.Text } | null = null;
   private needle!: Phaser.GameObjects.Rectangle;
   private prompt!: Phaser.GameObjects.Text;
   private lastIndex = -1;
@@ -57,9 +81,12 @@ export class TitleScene extends BaseScene {
     installDisplay(this.game);
     this.started = false;
     this.menu = null;
+    this.picker = null;
     this.lastIndex = -1;
     this.focus = data.focus;
     this.bg = new Background(this, { kind: 'title' });
+    // Reach 4: the morning-sky variant of the title picture (the sky blends in slowly, ≥ 3 s)
+    if (isMidnightSession()) this.bg.setDawn(0.35);
     this.drawEarnedSky();
     const { lamp } = placeHut(this, GAME_W / 2, 252, 5);
     if (!reducedMotion()) this.tweens.add({ targets: lamp, alpha: { from: 1, to: 0.82 }, duration: 2400, yoyo: true, repeat: -1, ease: 'Sine.easeInOut' });
@@ -77,6 +104,7 @@ export class TitleScene extends BaseScene {
       .setDepth(10);
     if (!reducedMotion()) this.tweens.add({ targets: this.prompt, alpha: { from: 1, to: 0.45 }, duration: 1600, yoyo: true, repeat: -1, ease: 'Sine.easeInOut' });
     this.add.text(GAME_W - 8, GAME_H - 8, 'v0.1', textStyle('small', { color: THEME.css.textDisabled })).setOrigin(1, 1).setDepth(10);
+    this.addFullscreenButton();
 
     // first input switches the radio on (and unlocks the AudioContext: browsers need a gesture)
     const begin = () => this.switchOn();
@@ -86,6 +114,29 @@ export class TitleScene extends BaseScene {
     if (audio.isReady) this.switchOn();
     this.fadeIn();
     (window as unknown as { __ok: string }).__ok = 'title';
+  }
+
+  /**
+   * §12 "Vollbild-Knopf": four corner marks at the top right (44×44 target), only where the Fullscreen
+   * API exists (not on iPhone Safari). Browsers only allow it from a tap's pointerup or a key: F works too.
+   */
+  private addFullscreenButton(): void {
+    if (!this.sys.game.device.fullscreen.available) return;
+    const cx = 338;
+    const cy = 22;
+    const g = this.add.graphics().setDepth(10).setAlpha(0.6);
+    g.lineStyle(2, PALETTE.cream, 1);
+    for (const [sx, sy] of [[-1, -1], [1, -1], [-1, 1], [1, 1]] as const) {
+      const x = cx + sx * 7;
+      const y = cy + sy * 6;
+      g.lineBetween(x, y, x - sx * 5, y);
+      g.lineBetween(x, y, x, y - sy * 4);
+    }
+    const zone = this.add.zone(cx, cy, 44, 44).setDepth(10).setInteractive({ useHandCursor: true });
+    zone.on('pointerover', () => g.setAlpha(1));
+    zone.on('pointerout', () => g.setAlpha(0.6));
+    zone.on('pointerup', () => toggleFullscreen(this.game));
+    this.input.keyboard?.on('keydown-F', () => toggleFullscreen(this.game));
   }
 
   private drawEarnedSky(): void {
@@ -139,7 +190,7 @@ export class TitleScene extends BaseScene {
   private switchOn(): void {
     if (this.started) return;
     this.started = true;
-    void audio.unlock().then(() => audio.playSongById('menu'));
+    void audio.unlock().then(() => audio.playSongById(isMidnightSession() ? 'menu_midnight' : 'menu'));
     this.tweens.killTweensOf(this.prompt);
     this.prompt.destroy();
     this.inputCtl.flush();
@@ -167,10 +218,49 @@ export class TitleScene extends BaseScene {
   }
 
   private play(): void {
+    // Reach 3 (§9): with the mixtape start unlocked, the run may begin with W, C or E at level 1
+    if (save.has('mixtape_start')) this.openPicker();
+    else this.startRun('hum');
+  }
+
+  private startRun(tape: string): void {
     this.leave(() => {
       const first = !save.data.meta.introSeen;
-      if (first && this.has('Intro')) this.scene.start('Intro', { then: 'Game' });
-      else this.scene.start('Game', { newRun: true } satisfies GameSceneData);
+      const startWeapon = tape !== 'hum' ? tape : undefined;
+      if (first && this.has('Intro')) this.scene.start('Intro', { then: 'Game', startWeapon });
+      else this.scene.start('Game', { newRun: true, startWeapon } satisfies GameSceneData);
+    });
+  }
+
+  /** "Which mixtape tonight?": Hum, W, C, E; back returns to the main menu. */
+  private openPicker(): void {
+    if (!this.menu || this.picker) return;
+    this.menu.enabled = false;
+    this.menu.setVisible(false);
+    this.inputCtl.flush();
+    const heading = this.add.text(GAME_W / 2, 412, t('mixtape_pick'), textStyle('body', { fontSize: uiPx(20), color: hex(PALETTE.peach) })).setOrigin(0.5).setDepth(10);
+    const items: MenuItem[] = START_TAPES.map((id) => {
+      const w = WEAPONS[id];
+      return { label: () => (w.letter ? `${w.letter} · ${tr(w.name)}` : tr(w.name)), onSelect: () => this.startRun(id) };
+    });
+    items.push({ label: () => t('opt_back'), onSelect: () => this.closePicker() });
+    const menu = new Menu(this, this.inputCtl, items, { x: GAME_W / 2, y: 442, spacing: 28, depth: 10, onBack: () => this.closePicker() });
+    this.picker = { menu, heading };
+  }
+
+  private closePicker(): void {
+    const p = this.picker;
+    if (!p || !this.menu) return;
+    this.picker = null;
+    // the press that closed the picker must not also select in the main menu
+    this.time.delayedCall(0, () => {
+      p.menu.destroy();
+      p.heading.destroy();
+      this.inputCtl.flush();
+      if (!this.menu) return;
+      this.menu.setVisible(true);
+      this.menu.enabled = true;
+      this.menu.refresh();
     });
   }
 
@@ -191,6 +281,7 @@ export class TitleScene extends BaseScene {
 
   private leave(next: () => void): void {
     if (this.menu) this.menu.enabled = false;
+    if (this.picker) this.picker.menu.enabled = false;
     this.fadeTo(next);
   }
 

@@ -1,16 +1,28 @@
-import type Phaser from 'phaser';
-import type { BossDef } from '../../game/Boss';
+import Phaser from 'phaser';
+import type { Boss, BossDef } from '../../game/Boss';
 import { PALETTE, hex } from '../../theme/theme';
 import { canvasTexture, pixelCircle, pixelLine } from '../../gfx/pixelart';
 import { scribbleOverlay } from '../../gfx/gameTextures';
+import { LIMITS } from '../../config';
 
 const P = PALETTE;
+/** Pendulum on y 110 between x 90 and 270: 20 px/s, with a short rest at either end. */
+const SWING = { xMin: 90, xMax: 270, y: 110, speed: 20, rest: 0.6 };
+
+/** Pendulum: over to the right end, a breath, back to the left end, a breath (both phases). */
+function* swing(b: Boss) {
+  yield* b.moveTo(SWING.xMax, SWING.y, Math.abs(SWING.xMax - b.x) / SWING.speed);
+  yield SWING.rest;
+  yield* b.moveTo(SWING.xMin, SWING.y, (SWING.xMax - SWING.xMin) / SWING.speed);
+  yield SWING.rest;
+}
 
 /**
  * A1 mid-boss "Quietschschüssel / Squeaky Dish" (DESIGN.md §8): a satellite dish with one sleepy
  * eye and striped solar wings. 2400 HP, 48×40.
- *  P1: swings on y 110 between x 90 and 270 (30 px/s); every 2.4 s the dish glows 0.8 s, then an
- *      aimed 5-fan ±20° (orb, 85 px/s). Peak 15.
+ *  P1: swings on y 110 between x 90 and 270 (20 px/s, a short rest at either end); every 2.4 s the
+ *      dish glows 0.8 s, then an aimed 5-fan ±20° (orb, 85 px/s), never from closer than
+ *      LIMITS.MIN_FIRE_DISTANCE. Peak 15.
  *  P2 (< 50 %): noise spiral, 3 s on / 2 s off: 2 arms, 1 orb every 0.25 s, +18°, 70 px/s.
  *      Safe: the 36° wedges between the arms. Peak 28.
  */
@@ -21,7 +33,7 @@ export const SQUEAKY_DISH: BossDef = {
   hp: 2400,
   texture: 'boss_dish',
   scribble: 'boss_dish_scribble',
-  radius: 20,
+  radius: 28,
   home: { x: 180, y: 110 },
   makeTextures(scene: Phaser.Scene) {
     canvasTexture(scene, 'boss_dish', 56, 44, (ctx) => {
@@ -63,24 +75,19 @@ export const SQUEAKY_DISH: BossDef = {
   phases: [
     {
       threads: [
-        // pendulum on y 110, 30 px/s
-        function* (b) {
-          yield* b.moveTo(270, 110, Math.abs(270 - b.x) / 30);
-          yield* b.moveTo(90, 110, 6);
-        },
+        swing,
         function* (b) {
           yield 1.6;
           yield* b.telegraph(b.body, 800, 1.6);
-          b.fan(b.at(0, 8), 5, 20, 85, 'orb');
+          const from = b.at(0, 8);
+          // nothing aimed fires from closer than 110 px (DESIGN.md §11): the volley is skipped
+          if (Phaser.Math.Distance.BetweenPoints(from, b.player) >= LIMITS.MIN_FIRE_DISTANCE) b.fan(from, 5, 20, 85, 'orb');
         },
       ],
     },
     {
       threads: [
-        function* (b) {
-          yield* b.moveTo(270, 110, Math.abs(270 - b.x) / 30);
-          yield* b.moveTo(90, 110, 6);
-        },
+        swing,
         function* (b) {
           yield* b.telegraph(b.body, 800, 1.8);
           const start = b.aim() + Math.PI / 2;

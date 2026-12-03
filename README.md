@@ -12,7 +12,7 @@ and play the night's melody one star at a time.*
 
 ## Spielen
 
-Die Seite läuft auf GitHub Pages. Lokal:
+Die Seite läuft auf GitHub Pages: <https://yildiz61.github.io/space-shooter/>. Lokal:
 
 ```bash
 npm ci
@@ -55,9 +55,14 @@ node scripts/smoke.mjs                          # Headless-Smoke-Test des Builds
 node scripts/playtest.mjs '#s0' 150 out/a1      # Bot-Playtest einer Stage (siehe Kopf der Datei)
 ```
 
-Debug-Einstiege per URL-Hash: `#play`, `#s<n>`, `#s<n>-mid`, `#s<n>-boss` (n = 0 A1 … 3 B2).
+Debug-Einstiege per URL-Hash: `#play`, `#s<n>`, `#s<n>-mid`, `#s<n>-boss` (n = 0 A1 … 3 B2). Sie starten
+immer einen neuen Lauf mit Summen I, Level 1 und ohne Perks; für Balance-Tests setzt `playtest.mjs` per
+`WEAPON=wave3 LEVEL=6 PERKS=warm_tubes:2` eine passende Ausrüstung. `CHIP=0.02` zieht dem aktiven Boss
+zusätzlich 2 % seiner HP pro Sekunde ab, damit der einfache Bot auch Beruhigung, Finale und Sendeschluss erreicht.
 
 ## Deployment
 
 `.github/workflows/deploy-pages.yml` baut, testet und veröffentlicht `dist/` auf GitHub Pages
-(Repository-Einstellungen → Pages → Source: „GitHub Actions“).
+(Repository-Einstellungen → Pages → Source: „GitHub Actions“). Jeder Push auf
+`claude/arcade-space-shooter-game-l2ly1v` (oder `main`) und jeder manuelle Lauf (`workflow_dispatch`)
+deployt automatisch.

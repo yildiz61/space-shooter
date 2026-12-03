@@ -9,6 +9,9 @@ import { STAGES } from '../data/stages';
 import { BOSSES } from '../data/bosses';
 import { placeHut } from '../gfx/hut';
 import { canvasTexture } from '../gfx/pixelart';
+import { DAWN_HANDOFF_RGB } from '../game/Finale';
+import { uiPx } from '../ui/RichText';
+import { touchFirst } from '../ui/device';
 import { PALETTE, hex, textStyle } from '../theme/theme';
 
 export interface SignOffData {
@@ -67,14 +70,22 @@ export class SignOffScene extends BaseScene {
     const { lamp, glow } = placeHut(this, GAME_W / 2, 470, 5);
 
     const title = this.add.text(GAME_W / 2, 140, t('signoff'), textStyle('title')).setOrigin(0.5).setAlpha(0);
-    const sub = this.add.text(GAME_W / 2, 176, t('signoff_sub'), textStyle('body', { fontSize: '20px' })).setOrigin(0.5).setAlpha(0);
-    const lines: Phaser.GameObjects.Text[] = [title, sub];
+    const sub = this.add.text(GAME_W / 2, 176, t('signoff_sub'), textStyle('body', { fontSize: uiPx(20) })).setOrigin(0.5).setAlpha(0);
+    const lines: Phaser.GameObjects.GameObject[] = [title, sub];
     // the demo cassette ends after its last available track
-    if (STAGES.length < 4) lines.push(this.add.text(GAME_W / 2, 206, t('demo_end'), textStyle('small', { wordWrap: { width: 300 }, align: 'center' })).setOrigin(0.5, 0).setAlpha(0));
-    const lit = Object.values(save.data.sky.constellations).filter((c) => c.earned).length;
-    lines.push(this.add.text(GAME_W / 2, 560, `${lit} / 4`, textStyle('label', { color: hex(PALETTE.starGold) })).setOrigin(0.5).setAlpha(0));
-    const icon = this.add.image(GAME_W / 2 - 34, 560, 'icon_star').setAlpha(0);
-    lines.push(this.add.text(GAME_W / 2, 600, t('postcard_back'), textStyle('small')).setOrigin(0.5).setAlpha(0));
+    if (STAGES.length < 4) lines.push(this.add.text(GAME_W / 2, 206, t('demo_end'), textStyle('small', { fontSize: uiPx(16), wordWrap: { width: 300 }, align: 'center' })).setOrigin(0.5, 0).setAlpha(0));
+    // the night's sky as four stars (one per constellation), not a counter (§0.4), on a soft ink band
+    // so the stars and the hint stay readable on the bright morning (≥ 3:1)
+    softBand(this, 'signoff_hint_band', 248, 84, 0.6);
+    lines.push(this.add.image(GAME_W / 2, 582, 'signoff_hint_band').setAlpha(0));
+    const earned = Object.values(save.data.sky.constellations).map((c) => c.earned);
+    earned.forEach((on, i) => {
+      const star = this.add.image(Math.round(GAME_W / 2 + (i - (earned.length - 1) / 2) * 22), 562, 'icon_star').setAlpha(0);
+      if (!on) star.setTint(PALETTE.smoke);
+      lines.push(star);
+    });
+    // phones have no fire button: a tap goes on (§12)
+    lines.push(this.add.text(GAME_W / 2, 600, t(touchFirst() ? 'tap_continue' : 'postcard_back'), textStyle('small', { fontSize: uiPx(16) })).setOrigin(0.5).setAlpha(0));
 
     // after the finale the dawn song simply plays on (the same song is not restarted)
     if (!fromDawn) audio.stopMusic();
@@ -93,14 +104,16 @@ export class SignOffScene extends BaseScene {
       audio.sfx('bell');
       this.tweens.add({ targets: glow, alpha: 0, duration: 1200 });
     });
-    this.tweens.add({ targets: [...lines, icon], alpha: 1, duration: 900, delay: dawnMs * 0.7 });
+    this.tweens.add({ targets: lines, alpha: 1, duration: 900, delay: dawnMs * 0.7 });
     this.time.delayedCall(dawnMs * 0.7 + 900, () => {
       this.ready = true;
       this.inputCtl.flush();
       if (fromDawn) this.startLinerNotes(rm);
     });
     this.input.on('pointerdown', () => this.done());
-    this.fadeIn(900);
+    // after the finale the game faded out through a dusk rose: pick the picture up from the same colour
+    if (fromDawn) this.fadeIn(900, DAWN_HANDOFF_RGB);
+    else this.fadeIn(900);
     (window as unknown as { __ok: string }).__ok = 'signoff';
   }
 
@@ -125,28 +138,13 @@ export class SignOffScene extends BaseScene {
   /** Lays the liner notes out below the roll window (rolling) or as pages (reduced motion). */
   private startLinerNotes(rm: boolean): void {
     // a soft ink band behind the window keeps the cream lines readable on the bright morning sky
-    const bandH = ROLL.bottom - ROLL.top + 12;
-    canvasTexture(this, 'signoff_notes_band', ROLL.bandW, bandH, (ctx, w, h) => {
-      const img = ctx.createImageData(w, h);
-      const ink = Phaser.Display.Color.IntegerToColor(PALETTE.ink);
-      for (let y = 0; y < h; y++) {
-        for (let x = 0; x < w; x++) {
-          const edge = Math.min(1, y / ROLL.bandRamp, (h - 1 - y) / ROLL.bandRamp, x / ROLL.bandRamp, (w - 1 - x) / ROLL.bandRamp);
-          const i = (y * w + x) * 4;
-          img.data[i] = ink.red;
-          img.data[i + 1] = ink.green;
-          img.data[i + 2] = ink.blue;
-          img.data[i + 3] = Math.round(255 * ROLL.bandAlpha * Math.max(0, edge));
-        }
-      }
-      ctx.putImageData(img, 0, 0);
-    });
+    softBand(this, 'signoff_notes_band', ROLL.bandW, ROLL.bottom - ROLL.top + 12, ROLL.bandAlpha);
     const band = this.add.image(GAME_W / 2, (ROLL.top + ROLL.bottom) / 2, 'signoff_notes_band').setAlpha(0);
     this.tweens.add({ targets: band, alpha: 1, duration: 1200, ease: 'Sine.easeInOut' });
     // headings in the label face, lines in the body face; both cream, the station's own voice
     const texts = this.linerNotes().map(({ text, head }) =>
       this.add
-        .text(GAME_W / 2, 0, text, textStyle(head ? 'label' : 'body', { wordWrap: { width: 300 }, align: 'center' }))
+        .text(GAME_W / 2, 0, text, textStyle(head ? 'label' : 'body', { fontSize: uiPx(16), wordWrap: { width: 300 }, align: 'center' }))
         .setOrigin(0.5, 0)
         .setAlpha(0),
     );
@@ -207,4 +205,23 @@ export class SignOffScene extends BaseScene {
     if (!this.ready) return;
     if (this.inputCtl.consumeMenu().includes('confirm') || this.inputCtl.consumePause()) this.done();
   }
+}
+
+/** A soft ink band (edges ramp out over ROLL.bandRamp px) that keeps cream text readable on the morning sky. */
+function softBand(scene: Phaser.Scene, key: string, w: number, h: number, alpha: number): void {
+  canvasTexture(scene, key, w, h, (ctx, cw, ch) => {
+    const img = ctx.createImageData(cw, ch);
+    const ink = Phaser.Display.Color.IntegerToColor(PALETTE.ink);
+    for (let y = 0; y < ch; y++) {
+      for (let x = 0; x < cw; x++) {
+        const edge = Math.min(1, y / ROLL.bandRamp, (ch - 1 - y) / ROLL.bandRamp, x / ROLL.bandRamp, (cw - 1 - x) / ROLL.bandRamp);
+        const i = (y * cw + x) * 4;
+        img.data[i] = ink.red;
+        img.data[i + 1] = ink.green;
+        img.data[i + 2] = ink.blue;
+        img.data[i + 3] = Math.round(255 * alpha * Math.max(0, edge));
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+  });
 }

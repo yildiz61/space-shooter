@@ -66,7 +66,7 @@ export function pixelSprite(
 
 /** Creates a canvas texture of the given size and lets `draw` paint on it with the full Canvas2D API. */
 export function canvasTexture(
-  scene: Phaser.Scene,
+  scene: Pick<Phaser.Scene, 'textures'>,
   key: string,
   w: number,
   h: number,
@@ -78,7 +78,32 @@ export function canvasTexture(
   tex.refresh();
 }
 
-function replaceCanvas(scene: Phaser.Scene, key: string, w: number, h: number): Phaser.Textures.CanvasTexture {
+/**
+ * Repaints an existing canvas texture in place, so sprites that use it (e.g. live bullets) keep a
+ * valid Texture and show the new pixels at once. Falls back to `canvasTexture` when the texture is
+ * missing or has another size. Never remove a texture that live game objects may still reference.
+ */
+export function redrawCanvas(
+  scene: Pick<Phaser.Scene, 'textures'>,
+  key: string,
+  w: number,
+  h: number,
+  draw: (ctx: CanvasRenderingContext2D, w: number, h: number) => void,
+): void {
+  const tex = scene.textures.exists(key) ? scene.textures.get(key) : null;
+  const cw = Math.max(1, Math.ceil(w));
+  const ch = Math.max(1, Math.ceil(h));
+  if (tex instanceof Phaser.Textures.CanvasTexture && tex.width === cw && tex.height === ch) {
+    const ctx = tex.getContext();
+    ctx.clearRect(0, 0, cw, ch);
+    draw(ctx, w, h);
+    tex.refresh();
+    return;
+  }
+  canvasTexture(scene, key, w, h, draw);
+}
+
+function replaceCanvas(scene: Pick<Phaser.Scene, 'textures'>, key: string, w: number, h: number): Phaser.Textures.CanvasTexture {
   if (scene.textures.exists(key)) scene.textures.remove(key);
   const tex = scene.textures.createCanvas(key, Math.max(1, Math.ceil(w)), Math.max(1, Math.ceil(h)));
   if (!tex) throw new Error(`could not create texture ${key}`);

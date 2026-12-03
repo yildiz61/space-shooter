@@ -63,4 +63,21 @@ export function installDisplay(game: Phaser.Game): void {
   });
   // window resizes refresh the scale manager, which emits RESIZE: re-pick the whole-number zoom then
   game.scale.on(Phaser.Scale.Events.RESIZE, () => applyScale(game));
+  // §12: in fullscreen the phone stays upright where the browser allows an orientation lock
+  game.scale.on(Phaser.Scale.Events.ENTER_FULLSCREEN, () => {
+    const o = globalThis.screen?.orientation as unknown as { lock?: (o: string) => Promise<void> } | undefined;
+    o?.lock?.('portrait')?.catch(() => undefined);
+  });
+}
+
+/**
+ * Fullscreen on / off (the title's button and F key). Must run inside a user gesture (a pointerup or a
+ * key press). The whole page goes fullscreen (main.ts `fullscreenTarget`), so the CSS scanlines and the
+ * rotate hint stay with the game.
+ */
+export function toggleFullscreen(game: Phaser.Game): void {
+  const sm = game.scale;
+  if (!sm.fullscreen.available) return;
+  if (sm.isFullscreen) sm.stopFullscreen();
+  else sm.startFullscreen();
 }

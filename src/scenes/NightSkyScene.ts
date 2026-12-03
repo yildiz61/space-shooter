@@ -100,7 +100,7 @@ export class NightSkyScene extends BaseScene {
         return;
       }
       // earned: gold threads; the brightest nights' nodes stay lit, the rest dimmed (§5)
-      const lit = (k: number) => rec.gold || k < rec.nodes;
+      const lit = (k: number) => rec.gold || !!(rec.nodes & (1 << k));
       for (const [a, b] of def.edges) {
         const on = lit(a) && lit(b);
         g.lineStyle(1, on ? PALETTE.starGold : PALETTE.smoke, on ? (rec.gold ? 0.9 : 0.6) : 0.3);

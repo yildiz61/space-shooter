@@ -17,6 +17,8 @@ import type { GameSceneData } from './GameScene';
 export interface IntroData {
   /** Where the intro leads: a new run (first Play) or back to the title (replay). */
   then?: 'Game' | 'Title';
+  /** Reach 3 mixtape start chosen on the title (weapon id), handed on to the new run. */
+  startWeapon?: string;
 }
 
 /** Each still holds for 3 s (§1); stills cross-fade (300 ms with reduced motion). */
@@ -37,6 +39,7 @@ export class IntroScene extends BaseScene {
   private bg!: Background;
   private stills: Phaser.GameObjects.Container[] = [];
   private then: 'Game' | 'Title' = 'Game';
+  private startWeapon: string | undefined;
   private done = false;
   private startedAt = 0;
   private boilT = 0;
@@ -49,10 +52,12 @@ export class IntroScene extends BaseScene {
   create(data: IntroData = {}): void {
     this.initBase();
     this.then = data.then ?? 'Game';
+    this.startWeapon = data.startWeapon;
     this.done = false;
     this.stills = [];
     this.boilers = [];
-    this.startedAt = this.time.now;
+    // Clock.now only advances in update: in create it still holds the time this scene last ran
+    this.startedAt = this.game.loop.time;
     this.bg = new Background(this, { kind: 'title' });
     new PostFx(this);
     const rm = reducedMotion();
@@ -235,7 +240,7 @@ export class IntroScene extends BaseScene {
     save.persist();
     this.fadeTo(() => {
       if (this.then === 'Title') this.scene.start('Title');
-      else this.scene.start('Game', { newRun: true } satisfies GameSceneData);
+      else this.scene.start('Game', { newRun: true, startWeapon: this.startWeapon } satisfies GameSceneData);
     }, 350);
   }
 

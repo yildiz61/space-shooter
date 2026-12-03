@@ -84,7 +84,7 @@ const pct = (v: number): string => (currentLang() === 'de' ? `${Math.round(v * 1
 
 /**
  * "Regler / Knobs" (DESIGN.md §3, §11): every player option, grouped on five tabbed pages
- * (Klang / Bild / Spiel / Zugang / Sprache). Changes apply live through the settings store
+ * (Klang / Bild / Spiel / Barrierefreiheit / Sprache). Changes apply live through the settings store
  * (audio, post-fx, scaling and language listen to its 'change' event); the page itself re-renders on
  * language or large-text changes. Keyboard, gamepad and pointer all work: up/down picks a row,
  * left/right adjusts, Tab/Q/E or LB/RB flips pages, tapping the value column adjusts directly.
@@ -302,6 +302,13 @@ export class KnobsScene extends BaseScene {
           S.toggle('scanlines'),
           S.toggle('boil'),
           S.toggle('integerScale'),
+          // reach unlocks (§5): only the liveries already earned are offered
+          S.cycle(
+            'livery',
+            ['standard', 'cream', 'deep'] as const,
+            (v) => t(v === 'standard' ? 'val_livery_standard' : v === 'cream' ? 'val_livery_cream' : 'val_livery_deep'),
+            (v) => v === 'standard' || save.has(v === 'cream' ? 'livery_cream' : 'livery_deep'),
+          ),
         ];
       case 'play': {
         const nightOk = () => save.has('nightshift') || settings.get('difficulty') === 'nightshift';

@@ -5,6 +5,7 @@ import { t } from '../core/i18n';
 import { audio } from '../audio/AudioDirector';
 import { Menu, type MenuItem } from '../ui/Menu';
 import { uiPx } from '../ui/RichText';
+import { flankLayout } from '../ui/layout';
 import { PALETTE, THEME, textStyle } from '../theme/theme';
 import type { GameScene } from './GameScene';
 
@@ -34,6 +35,8 @@ export class TeaBreakScene extends BaseScene {
   create(data: TeaBreakData): void {
     this.initBase();
     this.data_ = data;
+    // above the HUD: the veil dims it and its buttons take no taps while the card is up
+    this.scene.bringToTop();
     this.add.tileSprite(0, 0, GAME_W, GAME_H, 'dither_ink').setOrigin(0).setDepth(DEPTH.OVERLAY).setAlpha(0.6).setInteractive();
     if (data.mode === 'tapeEnd' && data.offerSofter) this.softerPrompt();
     else this.showMenu(data.mode);
@@ -54,12 +57,16 @@ export class TeaBreakScene extends BaseScene {
     this.objs = [];
   }
 
-  private panel(title: string, sub?: string): void {
-    const p = this.add.nineslice(GAME_W / 2, 300, 'panel', undefined, 260, 230, 4, 4, 4, 4).setDepth(DEPTH.OVERLAY + 1);
+  /** The card: title between the cup (left) and an optional second icon (right), never over its letters. */
+  private panel(title: string, sub?: string, rightIcon?: { key: string; tint: number }): void {
     const ttl = this.add.text(GAME_W / 2, 210, title, textStyle('heading')).setOrigin(0.5).setDepth(DEPTH.OVERLAY + 2);
+    // a long title ("Eine sanftere Nacht?") pushes the icons outward and widens the card around them
+    const { off, width: w } = flankLayout(ttl.width, { min: 100, pad: 16, margin: 20, minW: 260, maxW: GAME_W - 16 });
+    const p = this.add.nineslice(GAME_W / 2, 300, 'panel', undefined, w, 230, 4, 4, 4, 4).setDepth(DEPTH.OVERLAY + 1);
     this.objs.push(p, ttl);
     if (sub) this.objs.push(this.add.text(GAME_W / 2, 240, sub, textStyle('body', { fontSize: uiPx(16), color: THEME.css.textDim, align: 'center', wordWrap: { width: 230 } })).setOrigin(0.5).setDepth(DEPTH.OVERLAY + 2));
-    this.objs.push(this.add.image(GAME_W / 2 - 100, 210, 'icon_cup').setDepth(DEPTH.OVERLAY + 2));
+    this.objs.push(this.add.image(GAME_W / 2 - off, 210, 'icon_cup').setDepth(DEPTH.OVERLAY + 2));
+    if (rightIcon) this.objs.push(this.add.image(GAME_W / 2 + off, 210, rightIcon.key).setDepth(DEPTH.OVERLAY + 2).setTint(rightIcon.tint));
   }
 
   private showMenu(mode: 'pause' | 'tapeEnd', index = 0): void {
@@ -90,20 +97,22 @@ export class TeaBreakScene extends BaseScene {
   private softerPrompt(): void {
     this.clear();
     this.showingSofter = true;
-    this.panel(t('softer_night'), t('softer_night_sub'));
+    this.panel(t('softer_night'), t('softer_night_sub'), { key: 'icon_postcard', tint: PALETTE.cream });
     this.menu = new Menu(
       this,
       this.inputCtl,
       [
         { label: () => t('yes'), onSelect: () => this.rewind(true) },
-        { label: () => t('no'), onSelect: () => this.showMenu('tapeEnd') },
+        // swap the card on the next tick, outside the Menu that is still handling this press
+        { label: () => t('no'), onSelect: () => this.time.delayedCall(0, () => this.showMenu('tapeEnd')) },
       ],
       { x: GAME_W / 2, y: 300, spacing: 30, depth: DEPTH.OVERLAY + 2 },
     );
-    this.objs.push(this.add.image(GAME_W / 2 + 100, 210, 'icon_postcard').setDepth(DEPTH.OVERLAY + 2).setTint(PALETTE.cream));
   }
 
   private resume(): void {
+    // only the tea break resumes: at Tape's End (and its softer-night card) Rewind / Eject are the way out
+    if (this.data_.mode !== 'pause' || this.showingSofter) return;
     this.scene.stop();
     this.gameScene.resumeFromTea();
   }
@@ -125,6 +134,8 @@ export class TeaBreakScene extends BaseScene {
 
   override update(): void {
     this.inputCtl.update();
-    if (this.inputCtl.consumePause()) this.resume();
+    // always drain the pause key; Esc / P / Start only close the tea break itself
+    const pause = this.inputCtl.consumePause();
+    if (pause && this.data_.mode === 'pause' && !this.showingSofter) this.resume();
   }
 }

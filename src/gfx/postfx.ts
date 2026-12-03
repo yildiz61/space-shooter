@@ -32,7 +32,7 @@ export class PostFx {
     PostFx.ensureTextures(scene);
     this.apply();
     this.off = settings.on('change', ({ key }) => {
-      if (key === 'tapeDeck' || key === 'reducedMotion') this.apply();
+      if (key === 'tapeDeck' || key === 'reducedMotion' || key === 'grain' || key === 'bloom' || key === 'scanlines') this.apply();
     });
     scene.events.on(Phaser.Scenes.Events.UPDATE, this.update, this);
     scene.events.once(Phaser.Scenes.Events.SHUTDOWN, () => this.destroy());
@@ -68,6 +68,10 @@ export class PostFx {
   private apply(): void {
     this.clear();
     const p = PRESETS[settings.get('tapeDeck')];
+    // §2/§11: grain, bloom and scanlines can each be switched off on top of the preset
+    const grain = settings.get('grain') ? p.grain : 0;
+    const bloom = settings.get('bloom') ? p.bloom : 0;
+    const scan = settings.get('scanlines') ? p.scan : 0;
     const cam = this.scene.cameras.main;
     try {
       if (p.sepia > 0) {
@@ -76,8 +80,8 @@ export class PostFx {
         this.warm.colorMatrix.alpha = p.sepia * 3; // blend toward sepia (subtle)
         this.warm.colorMatrix.saturate(p.sat, true);
       }
-      if (p.bloom > 0) {
-        this.bloom = Phaser.Actions.AddEffectBloom(cam, { threshold: 0.78, blurRadius: 2, blurSteps: 3, blurQuality: 0, blendAmount: p.bloom })[0];
+      if (bloom > 0) {
+        this.bloom = Phaser.Actions.AddEffectBloom(cam, { threshold: 0.78, blurRadius: 2, blurSteps: 3, blurQuality: 0, blendAmount: bloom })[0];
       }
       if (p.vignette > 0) {
         this.vignette = cam.filters.external.addVignette(0.5, 0.5, 0.9, p.vignette, PALETTE.ink);
@@ -85,17 +89,17 @@ export class PostFx {
     } catch {
       /* filters unavailable — the game still looks fine without them */
     }
-    if (p.grain > 0) {
+    if (grain > 0) {
       this.grain = this.scene.add
         .tileSprite(0, 0, GAME_W, GAME_H, 'fx_grain')
         .setOrigin(0)
         .setScrollFactor(0)
         .setDepth(DEPTH.OVERLAY + 50)
-        .setAlpha(p.grain * 2.5)
+        .setAlpha(grain * 2.5)
         .setBlendMode(Phaser.BlendModes.SCREEN);
     }
     this.wobble = p.wobble;
-    document.getElementById('game')?.classList.toggle('scanlines', p.scan > 0);
+    document.getElementById('game')?.classList.toggle('scanlines', scan > 0);
   }
 
   private update(time: number): void {

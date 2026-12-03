@@ -13,7 +13,6 @@ import { cascade } from './earworm';
 const P = PALETTE;
 const D2R = Math.PI / 180;
 const TAU = Math.PI * 2;
-const LEAD = LIMITS.BOSS_TELEGRAPH_MS / 1000;
 
 /** Face: a 144×120 ellipse of TV static, centred in a texture with a 4 px margin. */
 const TW = 152;
@@ -207,13 +206,13 @@ function makeSkyTextures(scene: Phaser.Scene): void {
 
 // ------------------------------------------------------------------ patterns
 
-/** P1: the channels take turns every 0.5 s: glow 0.8 s, then an aimed pair of petals ±6°. */
+/** P1: the channels take turns every 0.5 s: glow ≥ 0.8 s (cozy ×1.5), then an aimed pair of petals ±6°. */
 function fourChannels(b: Boss) {
   return cascade(
     FOUR.every,
-    LEAD,
+    b.leadSec(),
     (n) => {
-      b.bullets.glow(channel(b, n), LIMITS.BOSS_TELEGRAPH_MS, 0.8);
+      b.glow(channel(b, n), LIMITS.BOSS_TELEGRAPH_MS, 0.8);
       if (n % CHANNELS.n === 0) audio.sfx('telegraph');
     },
     (n) => {
@@ -228,7 +227,7 @@ function* staticRing(b: Boss) {
   yield FOUR.ringLead;
   yield* b.telegraph(b.body, LIMITS.BOSS_TELEGRAPH_MS, 2.2);
   b.ring(b.body, FOUR.ringN, FOUR.ringSpeed, 'orb', FOUR.ringGap);
-  yield FOUR.ringEvery - FOUR.ringLead - LEAD;
+  yield FOUR.ringEvery - FOUR.ringLead - b.leadSec();
 }
 
 /**
@@ -253,20 +252,21 @@ function* whiteNoise(b: Boss) {
   yield WHITE.rest;
 }
 
-/** P3: an eye glows (0.8 s) before its fan. */
-function warnEye(b: Boss, i: number): void {
-  b.bullets.glow(eye(b, i), LIMITS.BOSS_TELEGRAPH_MS, 1.3);
+/** P3: an eye glows until its fan, `lead` script seconds later. */
+function warnEye(b: Boss, i: number, lead: number): void {
+  b.glow(eye(b, i), LIMITS.BOSS_TELEGRAPH_MS, 1.3, lead);
   audio.sfx('telegraph');
 }
 
-/** P3: the mouth glows (0.8 s) before its petal. */
-function warnMouth(b: Boss): void {
-  b.bullets.glow(b.at(MOUTH.dx, MOUTH.dy), LIMITS.BOSS_TELEGRAPH_MS, 0.8);
+/** P3: the mouth glows until its petal, `lead` script seconds later. */
+function warnMouth(b: Boss, lead: number): void {
+  b.glow(b.at(MOUTH.dx, MOUTH.dy), LIMITS.BOSS_TELEGRAPH_MS, 0.8, lead);
 }
 
 /** P3: a 7-fan from eye i, aimed half a step beside you, so the ship sits in a gap of the fan. */
 function fanFromEye(b: Boss, i: number): void {
   const e = eye(b, i);
+  if (!far(b, e)) return;
   const step = (2 * HOUR.fanDeg) / (HOUR.fanN - 1);
   b.fan(e, HOUR.fanN, HOUR.fanDeg, HOUR.fanSpeed, 'orb', b.aim(e) + (i === 0 ? 1 : -1) * (step / 2) * D2R);
 }
@@ -283,28 +283,30 @@ function petal(b: Boss): void {
  */
 function* lastHour(b: Boss) {
   const B = HOUR.beat;
-  const gapToWarn = 2 * B - LEAD; // from a beat to the next telegraph (0.7 s)
-  const warnToBeat = LEAD - B; // from that telegraph to the next beat (0.05 s)
-  warnEye(b, 0);
+  // the warning lead (≥ 0.8 s real time, cozy ×1.5) stays below two beats, so telegraphs overlap the bar
+  const lead = Math.max(B + 0.05, b.leadSec());
+  const gapToWarn = 2 * B - lead; // from a beat to the next telegraph
+  const warnToBeat = lead - B; // from that telegraph to the next beat
+  warnEye(b, 0, lead);
   yield B;
-  warnMouth(b);
+  warnMouth(b, lead);
   yield warnToBeat;
   for (;;) {
     fanFromEye(b, 0); // beat 1
     yield gapToWarn;
-    warnEye(b, 1);
+    warnEye(b, 1, lead);
     yield warnToBeat;
     petal(b); // beat 2
     yield gapToWarn;
-    warnMouth(b);
+    warnMouth(b, lead);
     yield warnToBeat;
     fanFromEye(b, 1); // beat 3
     yield gapToWarn;
-    warnEye(b, 0);
+    warnEye(b, 0, lead);
     yield warnToBeat;
     petal(b); // beat 4
     yield gapToWarn;
-    warnMouth(b);
+    warnMouth(b, lead);
     yield warnToBeat;
   }
 }
