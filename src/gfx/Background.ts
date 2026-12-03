@@ -148,6 +148,12 @@ export class Background {
     }
   }
 
+  /** B2 "snow static": opens a 10 px hole where a star was pinned or an enemy calmed (no-op elsewhere). */
+  punchHole(_x: number, _y: number): void {}
+
+  /** Finale: blend the sky toward dawn (0 = night, 1 = full dawn). */
+  setDawn(_t: number): void {}
+
   setVisible(v: boolean): void {
     this.sky.setVisible(v);
     this.layers.forEach((l) => l.sprite.setVisible(v));

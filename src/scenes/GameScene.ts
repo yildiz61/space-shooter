@@ -37,6 +37,8 @@ export interface GameSceneData {
   /** Begin this stage fresh (beginStage + start checkpoint). */
   fresh?: boolean;
   checkpoint?: Checkpoint;
+  /** Debug/test: start the new run on this stage index (used by #s<n> boot hashes). */
+  stage?: number;
 }
 
 type Mode = 'play' | 'mail' | 'tapeEnd' | 'stageEnd';
@@ -102,6 +104,7 @@ export class GameScene extends BaseScene {
     if (data.newRun) {
       run.reset(settings.get('difficulty'));
       run.unlocks = new Set(save.data.meta.unlocks);
+      if (data.stage !== undefined) run.stageIndex = Phaser.Math.Clamp(data.stage, 0, STAGES.length - 1);
       data.fresh = true;
     }
     if (data.fresh) {

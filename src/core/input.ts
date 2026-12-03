@@ -23,7 +23,17 @@ export interface MoveState {
 
 const DEADZONE = 0.22;
 
+/** Automated playtests (scripts/playtest.mjs) drive the ship through this; null in normal play. */
+export interface VirtualPad {
+  x: number;
+  y: number;
+  fire: boolean;
+  focus: boolean;
+}
+
 export class InputController {
+  /** Test hook: when set, overrides movement / fire / focus for every controller. */
+  static virtual: VirtualPad | null = null;
   private scene: Phaser.Scene;
   private keys!: Record<string, Phaser.Input.Keyboard.Key>;
   private touchPointerId: number | null = null;
@@ -176,6 +186,8 @@ export class InputController {
   // ---------------------------------------------------------------- queries
 
   move(): MoveState {
+    const v = InputController.virtual;
+    if (v) return { x: Phaser.Math.Clamp(v.x, -1, 1), y: Phaser.Math.Clamp(v.y, -1, 1) };
     const k = this.keys;
     let x = 0;
     let y = 0;
@@ -203,6 +215,7 @@ export class InputController {
   }
 
   fireHeld(): boolean {
+    if (InputController.virtual) return InputController.virtual.fire;
     if (settings.get('autoFire') || this.touchActive) return true;
     const k = this.keys;
     if (k.space?.isDown || k.z?.isDown || k.j?.isDown) return true;
@@ -211,6 +224,7 @@ export class InputController {
   }
 
   focusHeld(): boolean {
+    if (InputController.virtual) return InputController.virtual.focus;
     if (this.keys.shift?.isDown) return true;
     const pad = this.pad;
     return !!pad && (pad.L1 > 0.3 || pad.R1 > 0.3 || pad.L2 > 0.3);
