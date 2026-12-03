@@ -70,6 +70,26 @@ await page.evaluate((botOn) => {
       ev('section', { section: sec, stage: gs.stage?.id });
       rec.lastSection = sec;
     }
+    // economy counters (wrap the scene's hooks once per GameScene run)
+    if (!gs.__wrapped || gs.__wrappedStars !== gs.stars) {
+      gs.__wrapped = true;
+      gs.__wrappedStars = gs.stars;
+      const c = (rec.counts ??= { released: 0, collected: 0, missed: 0, calmed: 0, badges: 0, starlight: 0 });
+      const rel = gs.stars.release.bind(gs.stars);
+      gs.stars.release = (...a) => { c.released += (a[2] || 0) + (a[3] || 0) + (a[4] || 0); return rel(...a); };
+      const oc = gs.stars.onCollect;
+      gs.stars.onCollect = (info) => { c.collected++; c.starlight += info.value * info.mult; oc?.(info); };
+      const om = gs.stars.onMissed;
+      gs.stars.onMissed = (k) => { c.missed++; om?.(k); };
+      const pin = gs.sky.pin.bind(gs.sky);
+      gs.sky.pin = (...a) => { c.pinned = (c.pinned || 0) + 1; return pin(...a); };
+      const ec = gs.enemies.hooks.onCalmed;
+      gs.enemies.hooks.onCalmed = (e, bonus) => { c.calmed++; ec(e, bonus); };
+      const op = gs.gifts.open.bind(gs.gifts);
+      gs.gifts.open = (...a) => { c.opened = (c.opened || 0) + 1; return op(...a); };
+      const ob = gs.gifts.hooks.onBadge;
+      gs.gifts.hooks.onBadge = (...a) => { c.badges++; ob(...a); };
+    }
     const key = `${gs.stage?.id}:${sec}`;
     rec.peaks[key] = Math.max(rec.peaks[key] ?? 0, gs.bullets.list.length);
     const R = W.__run;
@@ -89,30 +109,58 @@ await page.evaluate((botOn) => {
       rec.lastSignal = R.signal;
       rec.lastLevel = R.level;
     }
+    // gifts: track each falling badge/tea and how close the ship came
+    rec.gifts ??= [];
+    for (const k of gs.gifts.badges) {
+      if (!k.__seen) {
+        k.__seen = true;
+        k.__min = 1e9;
+        rec.gifts.push(k);
+        ev('gift', { kind: k.kind, x: Math.round(k.img.x), y: Math.round(k.img.y) });
+      }
+    }
+    for (const k of rec.gifts) {
+      if (k.__done) continue;
+      if (k.alive) k.__min = Math.min(k.__min, Math.hypot(k.img.x - gs.player.x, k.img.y - gs.player.y));
+      else {
+        k.__done = true;
+        ev('gift-end', { kind: k.kind, grabbed: k.t < k.life && k.img.y <= 660, minDist: Math.round(k.__min), y: Math.round(k.img.y), t: Math.round(k.t * 10) / 10 });
+      }
+    }
     if (!botOn) return;
     // ---- bot
     const p = gs.player;
     let tx = 180;
     let ty = 540;
-    if (b && b.alive && !b.calmed && !b.leaving) {
+    // stars float upward after a calm: listening (focus) opens the reception cone and pulls them in
+    const stars = gs.stars.list.filter((s) => s.alive && s.img.active && s.img.y < p.y && s.img.y > 40 && !s.auto && s.kind !== 'shooting');
+    let listen = false;
+    const badge = gs.gifts.badges.find((k) => k.img.active && k.img.y > 60 && k.img.y < 640);
+    if (badge) {
+      // badges / tea / lost badges falling: catch them first
+      tx = badge.img.x;
+      ty = Math.max(300, Math.min(590, badge.img.y + 2));
+    } else if (b && b.alive && !b.calmed && !b.leaving) {
       tx = b.x;
+      if (stars.length && b.inBreath) listen = true;
     } else {
-      // badges / tea falling: catch them
-      const badge = gs.gifts.badges.find((k) => k.img.active && k.img.y > 200);
-      const mix = gs.gifts.mixtapes.find((m) => m.spr.active);
+      const mix = gs.gifts.mixtapes.find((m) => m.spr.active && m.spr.x > 20 && m.spr.x < 340);
       const foes = gs.enemies.list.filter((e) => e.alive && !e.calming && e.spr.y > 20 && e.spr.y < 420);
-      if (badge) {
-        tx = badge.img.x;
-        ty = Math.max(420, Math.min(580, badge.img.y + 40));
-      } else if (mix) tx = mix.spr.x;
-      else if (foes.length) {
+      // lead the crossing mixtape (42 px/s) by the shots' travel time (~420 px/s)
+      if (mix) tx = mix.spr.x + (mix.dir ?? 0) * 42 * Math.max(0, (p.y - mix.spr.y) / 420);
+      else if (stars.length >= 2 || (stars.length && !foes.length)) {
+        stars.sort((a, c) => Math.abs(a.img.x - p.x) - Math.abs(c.img.x - p.x));
+        tx = stars[0].img.x;
+        // stars rise: fly up under them (into the cone's 240 px reach), never above y 300
+        ty = Math.max(300, Math.min(560, stars[0].img.y + 170));
+        listen = true;
+      } else if (foes.length) {
         foes.sort((a, c) => Math.abs(a.spr.x - p.x) - Math.abs(c.spr.x - p.x));
         tx = foes[0].spr.x;
       }
     }
-    // stars below the ship's line: drift toward them a little
-    let dx = (tx - p.x) / 40;
-    let dy = (ty - p.y) / 60;
+    let dx = (tx - p.x) / 24;
+    let dy = (ty - p.y) / 40;
     // dodge: repulsion from nearby bullets (stronger when closer and in front)
     let rx = 0;
     let ry = 0;
@@ -134,7 +182,7 @@ await page.evaluate((botOn) => {
     }
     pad.x = Math.max(-1, Math.min(1, dx));
     pad.y = Math.max(-1, Math.min(1, dy));
-    pad.focus = near >= 2;
+    pad.focus = near >= 2 || listen;
     pad.fire = true;
   };
   requestAnimationFrame(step);
@@ -180,8 +228,8 @@ while (Date.now() - t0 < Number(secs) * 1000) {
   }
 }
 await page.screenshot({ path: `${outPrefix}.png` });
-const rec = await page.evaluate(() => ({ events: window.__rec.events, peaks: window.__rec.peaks }));
-console.log(JSON.stringify({ hash, seconds: Number(secs), samples, events: rec.events, bulletPeaks: rec.peaks, errors: errors.slice(0, 30), errorCount: errors.length }, null, 1));
+const rec = await page.evaluate(() => ({ events: window.__rec.events, peaks: window.__rec.peaks, counts: window.__rec.counts }));
+console.log(JSON.stringify({ hash, seconds: Number(secs), samples, events: rec.events, bulletPeaks: rec.peaks, economy: rec.counts, errors: errors.slice(0, 30), errorCount: errors.length }, null, 1));
 await browser.close();
 server.close();
 process.exit(errors.some((e) => e.startsWith('[pageerror]') || e.startsWith('[error]')) ? 1 : 0);
