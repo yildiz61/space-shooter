@@ -58,15 +58,18 @@ export class Player {
     this.cone.setScale(Math.tan(Phaser.Math.DegToRad(halfAngleDeg)) / Math.tan(Phaser.Math.DegToRad(baseAng)) * (length / baseLen), length / baseLen);
   }
 
-  update(dt: number, now: number, input: InputController): void {
+  update(dt: number, now: number, input: InputController, listening: boolean, coneOpen: boolean): void {
     this.t += dt;
     if (!this.alive) return;
-    this.listening = input.focusHeld();
+    this.listening = listening;
+    this.coneOpen = coneOpen;
     const speed = (this.listening ? TUNING.player.listenSpeed : TUNING.player.speed) * this.speedMul;
     const mv = input.move();
     let dx = mv.x * speed * dt;
     let dy = mv.y * speed * dt;
     const touch = input.consumeTouchDelta();
+    touch.x *= settings.get('touchSensitivity');
+    touch.y *= settings.get('touchSensitivity');
     dx += touch.x;
     dy += touch.y;
     const nx = Phaser.Math.Clamp(this.sprite.x + dx, PLAY.left, PLAY.right);

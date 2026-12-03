@@ -11,9 +11,24 @@ export interface Settings {
   masterVolume: number; // 0..1
   musicVolume: number;
   sfxVolume: number;
+  ambienceVolume: number;
   /** Post-processing preset (the "CRT filter"). */
   tapeDeck: TapeDeck;
+  /** Individual TapeDeck toggles (apply on top of the preset). */
+  grain: boolean;
+  bloom: boolean;
+  scanlines: boolean;
+  /** 4 fps scribble boil on the Static. */
+  boil: boolean;
   reducedMotion: TriState;
+  /** Gentle sway (≤ 0.004 camera shake) on player hit / boss calm. Off by default. */
+  sway: boolean;
+  largeText: boolean;
+  integerScale: boolean;
+  vibration: boolean;
+  /** BitCrusher "dust" on the drum bus. */
+  dust: boolean;
+  mono: boolean;
   /** Enemy bullet color (shapes always stay distinct). */
   bulletHue: 'rose' | 'sky' | 'cream';
   hitbox: 'always' | 'listen' | 'never';
@@ -41,8 +56,19 @@ export const DEFAULT_SETTINGS: Settings = {
   masterVolume: 0.85,
   musicVolume: 0.75,
   sfxVolume: 0.7,
+  ambienceVolume: 0.6,
   tapeDeck: isTouchDevice() ? 'off' : 'soft',
+  grain: true,
+  bloom: true,
+  scanlines: true,
+  boil: true,
   reducedMotion: 'auto',
+  sway: false,
+  largeText: false,
+  integerScale: false,
+  vibration: false,
+  dust: true,
+  mono: false,
   bulletHue: 'rose',
   hitbox: 'listen',
   autoFire: false,
@@ -63,7 +89,7 @@ class SettingsStore extends TypedEmitter<SettingsEvents> {
 
   constructor() {
     super();
-    this.data = loadJson<Settings>('settings', { ...DEFAULT_SETTINGS });
+    this.data = loadJson<Settings>('starhush.settings.v1', { ...DEFAULT_SETTINGS });
   }
 
   get all(): Readonly<Settings> {
@@ -77,7 +103,7 @@ class SettingsStore extends TypedEmitter<SettingsEvents> {
   set<K extends keyof Settings>(key: K, value: Settings[K]): void {
     if (this.data[key] === value) return;
     this.data[key] = value;
-    saveJson('settings', this.data);
+    saveJson('starhush.settings.v1', this.data);
     this.emit('change', { key, settings: this.data });
   }
 

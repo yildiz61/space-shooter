@@ -1,5 +1,5 @@
 /** Safe localStorage wrapper (private mode / disabled storage must never crash the game). */
-const PREFIX = 'cozy-shmup:';
+const PREFIX = '';
 
 export function loadJson<T>(key: string, fallback: T): T {
   try {

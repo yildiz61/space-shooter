@@ -1,189 +1,293 @@
 import Phaser from 'phaser';
-import { GAME_W } from '../config';
+import { DEPTH, GAME_H, GAME_W, LIMITS } from '../config';
+import { Pool } from '../core/pool';
+import { WEAPONS } from '../data/weapons';
 import type { WeaponDef } from '../data/types';
-import type { ProjectilePool } from './Projectiles';
 import { audio } from '../audio/AudioDirector';
+import { reducedMotion } from '../core/settings';
 
-export interface ShotModifiers {
-  damageMul: number;
-  fireRateMul: number; // >1 = faster
-  extraPierce: number;
-  speedMul: number;
+export type ShotKind = 'straight' | 'wave' | 'homing' | 'pulse';
+
+export interface Shot {
+  img: Phaser.GameObjects.Image;
+  kind: ShotKind;
+  weapon: string;
+  vx: number;
+  vy: number;
+  /** Collision radius (pulse: half height; width via halfW). */
+  r: number;
+  halfW: number;
+  damage: number;
+  pierce: number;
+  age: number;
+  life: number;
+  /** wave: amplitude / homing: turn rate (rad/s). */
+  p0: number;
+  /** wave: phase sign (+1 / −1 / 0). */
+  p1: number;
+  /** wave: base x. */
+  p2: number;
+  /** wave: distance travelled. */
+  dist: number;
+  /** bass L3: bullets it may still convert. */
+  convert: number;
+  hit: Set<number>;
+  alive: boolean;
 }
 
-export interface Target {
+export interface WeaponContext {
+  weapon: string;
+  level: 1 | 2 | 3;
+  damageMul: number;
+  fireRateMul: number;
+  listening: boolean;
+  /** 0 = off, else every n-th volley adds a homing encore note. */
+  encoreEvery: number;
+}
+
+export interface Homable {
   x: number;
   y: number;
 }
 
 /**
- * Turns the current weapon + level into projectiles. Patterns are deliberately calm:
- * few, readable, warm-colored shots; power grows through damage and shape, not screen clutter.
+ * The Nachtlicht's six voices (DESIGN.md §6). Shots are amber/cream at 75 % alpha, elongated, never
+ * outlined, and drawn *under* enemy bullets. The organ is a continuous beam that ticks 20×/s.
  */
 export class WeaponSystem {
+  readonly shots: Shot[] = [];
+  private pool: Pool<Phaser.GameObjects.Image>;
   private cooldown = 0;
-  private shotCounter = 0;
-  private shots: ProjectilePool;
-  private targets: () => Target[];
+  private volley = 0;
+  private encoreT = 0;
+  readonly beam: Phaser.GameObjects.TileSprite;
+  private beamGlow: Phaser.GameObjects.Image;
+  /** Beam state for collision: active, x, half-width, damage per tick, tick ready this frame. */
+  beamOn = false;
+  beamX = 0;
+  beamHalfW = 3;
+  beamTop = 0;
+  beamBottom = 0;
+  beamTick = false;
+  beamDamage = 0;
+  private beamTickT = 0;
+  /** Targets for homing shots, refreshed by the scene each frame. */
+  targets: () => Homable[] = () => [];
 
-  constructor(shots: ProjectilePool, targets: () => Target[]) {
-    this.shots = shots;
-    this.targets = targets;
+  constructor(scene: Phaser.Scene) {
+    this.pool = new Pool(LIMITS.MAX_PLAYER_BULLETS, () => {
+      const img = scene.add.image(-50, -50, 'shot_hum').setDepth(DEPTH.PLAYER_BULLET).setAlpha(0.75);
+      img.setActive(false).setVisible(false);
+      return img;
+    });
+    this.beam = scene.add.tileSprite(0, 0, 6, 16, 'shot_organ_6').setOrigin(0.5, 1).setDepth(DEPTH.PLAYER_BULLET).setAlpha(0.75).setVisible(false);
+    this.beamGlow = scene.add.image(0, 0, 'glow32').setDepth(DEPTH.PLAYER_BULLET).setBlendMode(Phaser.BlendModes.ADD).setAlpha(0.4).setVisible(false);
   }
 
-  reset(): void {
-    this.cooldown = 0;
-  }
-
-  /** Call every frame while the trigger is held; fires when the cooldown allows. */
-  tryFire(dtMs: number, x: number, y: number, def: WeaponDef, level: number, mods: ShotModifiers): boolean {
+  /** Called every frame. `firing` = trigger held / auto. Returns true if a volley (or beam tick) happened. */
+  update(dtMs: number, firing: boolean, x: number, y: number, ctx: WeaponContext): boolean {
+    const def = WEAPONS[ctx.weapon] ?? WEAPONS.hum;
+    const L = def.levels[ctx.level - 1];
+    this.beamTick = false;
+    if (def.pattern === 'beam') {
+      this.updateBeam(dtMs, firing, x, y, def, ctx);
+      this.cooldown = 0;
+      return this.beamTick;
+    }
+    this.hideBeam();
     this.cooldown -= dtMs;
-    if (this.cooldown > 0) return false;
-    const L = def.levels[Phaser.Math.Clamp(level, 1, 3) - 1];
-    this.cooldown = L.cooldown / Math.max(0.2, mods.fireRateMul);
-    this.shotCounter++;
-    const dmg = L.damage * mods.damageMul;
-    const sp = L.speed * mods.speedMul;
-    const pierce = L.pierce + mods.extraPierce;
+    if (!firing || this.cooldown > 0) return false;
+    const rate = ctx.fireRateMul * (ctx.listening ? 0.5 : 1);
+    this.cooldown += L.cooldown / Math.max(0.2, rate);
+    if (this.cooldown < 0) this.cooldown = 0;
+    this.volley++;
+    const dmg = L.damage * ctx.damageMul;
     const tex = def.texture;
     switch (def.pattern) {
-      case 'twin': {
-        const n = L.count;
-        for (let i = 0; i < n; i++) {
-          const ox = (i - (n - 1) / 2) * L.spread;
-          this.shots.spawn(tex, x + ox, y - 8, { vy: -sp, damage: dmg, pierce, radius: 4, life: 2 });
-        }
+      case 'twin':
+        for (let i = 0; i < L.count; i++) this.spawn(tex, x + (i - (L.count - 1) / 2) * L.spread, y - 8, 'straight', def.id, { vy: -L.speed, damage: dmg, r: 3, life: 1.8 });
+        break;
+      case 'wave': {
+        // 2 / 3 / 5 notes on opposing sine paths (amplitude 16 / 30, wavelength 96 px)
+        const notes: { sign: number; amp: number }[] = [
+          { sign: 1, amp: L.spread },
+          { sign: -1, amp: L.spread },
+        ];
+        if (L.count >= 3) notes.push({ sign: 0, amp: 0 });
+        if (L.count >= 5) notes.push({ sign: 1, amp: L.amp2 ?? 30 }, { sign: -1, amp: L.amp2 ?? 30 });
+        for (const n of notes) this.spawn(tex, x, y - 8, 'wave', def.id, { vy: -L.speed, damage: dmg, r: 4, life: 1.8, p0: n.amp, p1: n.sign, p2: x });
         break;
       }
       case 'spread': {
-        const n = L.count;
-        const arc = Phaser.Math.DegToRad(L.spread);
-        for (let i = 0; i < n; i++) {
-          const a = -Math.PI / 2 + (n === 1 ? 0 : -arc / 2 + (arc * i) / (n - 1));
-          this.shots.spawn(tex, x, y - 8, { vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, damage: dmg, pierce, radius: 4, life: 1.6, orient: true });
+        const half = Phaser.Math.DegToRad(L.spread / 2) * (ctx.listening ? 0.5 : 1);
+        for (let i = 0; i < L.count; i++) {
+          const a = -Math.PI / 2 + (L.count === 1 ? 0 : -half + (2 * half * i) / (L.count - 1));
+          const s = this.spawn(tex, x, y - 8, 'straight', def.id, { vx: Math.cos(a) * L.speed, vy: Math.sin(a) * L.speed, damage: dmg, r: 3, life: 1.4 });
+          s?.img.setRotation(a + Math.PI / 2);
         }
         break;
       }
-      case 'beam': {
-        // A beam is a rapid stream of long piercing segments: reads as a continuous ray, collides cheaply.
-        const n = L.count;
-        for (let i = 0; i < n; i++) {
-          const ox = (i - (n - 1) / 2) * L.spread;
-          this.shots.spawn(tex, x + ox, y - 14, { vy: -sp, damage: dmg, pierce: pierce + 99, radius: 5, life: 1.2 });
-        }
-        break;
-      }
-      case 'homing': {
-        const n = L.count;
-        for (let i = 0; i < n; i++) {
-          const a = -Math.PI / 2 + (i - (n - 1) / 2) * Phaser.Math.DegToRad(L.spread);
-          this.shots.spawn(tex, x + (i - (n - 1) / 2) * 6, y - 6, {
-            kind: 'homing', vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, damage: dmg, pierce, radius: 4, life: 2.6, orient: true,
-            p0: 5.5, // turn rate (rad/s)
+      case 'homing':
+        for (let i = 0; i < L.count; i++) {
+          const a = -Math.PI / 2 + (i - (L.count - 1) / 2) * Phaser.Math.DegToRad(L.spread);
+          this.spawn(tex, x + (i - (L.count - 1) / 2) * 5, y - 6, 'homing', def.id, {
+            vx: Math.cos(a) * L.speed, vy: Math.sin(a) * L.speed, damage: dmg, r: 4, life: 2.5, pierce: L.pierce, p0: Phaser.Math.DegToRad(L.turnDeg ?? 220),
           });
         }
         break;
-      }
-      case 'wave': {
-        const n = Math.max(1, L.count);
-        for (let i = 0; i < n; i++) {
-          const sign = i % 2 === 0 ? 1 : -1;
-          this.shots.spawn(tex, x, y - 8, {
-            kind: 'wave', vy: -sp, damage: dmg, pierce, radius: 5, life: 2,
-            p0: L.spread * (1 + Math.floor(i / 2) * 0.6), // amplitude px
-            p1: 11, // angular frequency
-            p2: x * sign, // base x (sign encodes phase)
-          });
-        }
-        break;
-      }
-      case 'bounce': {
-        const n = L.count;
-        for (let i = 0; i < n; i++) {
-          const a = -Math.PI / 2 + (i - (n - 1) / 2) * Phaser.Math.DegToRad(L.spread);
-          this.shots.spawn(tex, x, y - 8, { kind: 'bounce', vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, damage: dmg, pierce, radius: 4, life: 2.4, p0: 2 });
-        }
-        break;
-      }
-      case 'orbit': {
-        // Petals that loop around the ship once before flying forward.
-        const n = L.count;
-        for (let i = 0; i < n; i++) {
-          this.shots.spawn(tex, x, y, {
-            kind: 'orbit', vy: -sp, damage: dmg, pierce: pierce + 1, radius: 5, life: 2.4,
-            p0: (Math.PI * 2 * i) / n + this.shotCounter * 0.7, p1: L.spread, p2: 0,
-          });
-        }
+      case 'pulse': {
+        const w = L.width ?? 28;
+        this.spawn(`shot_bass_${w}`, x, y - 10, 'pulse', def.id, { vy: -L.speed, damage: dmg, r: 3, halfW: w / 2, life: (L.range ?? 190) / L.speed, pierce: L.pierce, convert: L.convert ?? 0 });
         break;
       }
     }
-    audio.sfx('shot', { pitch: this.shotCounter });
+    if (ctx.encoreEvery > 0 && this.volley % ctx.encoreEvery === 0) this.encoreNote(x, y);
+    audio.sfx('shot');
     return true;
   }
 
-  /** Kind-specific steering for player shots; run before ProjectilePool.integrate. */
-  steer(dt: number, ship: { x: number; y: number }): void {
-    let targets: Target[] | null = null;
-    this.shots.forEach((img, d) => {
-      switch (d.kind) {
-        case 'wave': {
-          const base = Math.abs(d.p2);
-          const sign = d.p2 >= 0 ? 1 : -1;
-          const nx = base + Math.sin(d.age * d.p1) * d.p0 * sign;
-          d.vx = (nx - img.x) / Math.max(dt, 1e-4);
-          break;
-        }
-        case 'homing': {
-          if (d.age < 0.12) break;
+  private encoreNote(x: number, y: number): void {
+    this.spawn('shot_note', x, y - 10, 'homing', 'encore', { vy: -240, damage: 12, r: 4, life: 2.5, p0: Phaser.Math.DegToRad(240) });
+  }
+
+  /** Constellation help in the finale: homing cream notes (8 damage). */
+  helperNote(x: number, y: number): void {
+    this.spawn('shot_note', x, y, 'homing', 'helper', { vy: -200, vx: (Math.random() - 0.5) * 80, damage: 8, r: 4, life: 3, p0: Phaser.Math.DegToRad(200) });
+  }
+
+  private updateBeam(dtMs: number, firing: boolean, x: number, y: number, def: WeaponDef, ctx: WeaponContext): void {
+    if (!firing) {
+      this.hideBeam();
+      this.encoreT = 0;
+      return;
+    }
+    const L = def.levels[ctx.level - 1];
+    const w = L.width ?? 6;
+    this.beamOn = true;
+    this.beamX = x;
+    this.beamHalfW = w / 2;
+    this.beamTop = 0;
+    this.beamBottom = y - 10;
+    // steady hands: +8 % damage per tick for the organ; listening: half damage per tick
+    this.beamDamage = L.damage * ctx.damageMul * ctx.fireRateMul * (ctx.listening ? 0.5 : 1);
+    this.beam.setTexture(`shot_organ_${w}`).setSize(w, Math.max(1, y - 10)).setPosition(x, y - 10).setVisible(true);
+    if (!reducedMotion()) this.beam.tilePositionY += dtMs * 0.12;
+    this.beamGlow.setPosition(x, y - 12).setVisible(true);
+    this.beamTickT -= dtMs;
+    if (this.beamTickT <= 0) {
+      this.beamTickT += L.cooldown;
+      if (this.beamTickT < 0) this.beamTickT = 0;
+      this.beamTick = true;
+      if (Math.floor(this.volley++ % 6) === 0) audio.sfx('shot');
+    }
+    if (ctx.encoreEvery > 0) {
+      this.encoreT += dtMs;
+      if (this.encoreT >= 2000) {
+        this.encoreT = 0;
+        this.encoreNote(x, y);
+      }
+    }
+  }
+
+  private hideBeam(): void {
+    if (!this.beamOn && !this.beam.visible) return;
+    this.beamOn = false;
+    this.beam.setVisible(false);
+    this.beamGlow.setVisible(false);
+  }
+
+  private spawn(tex: string, x: number, y: number, kind: ShotKind, weapon: string, o: Partial<Shot>): Shot | null {
+    const img = this.pool.obtain();
+    if (!img) return null;
+    img.setTexture(tex).setPosition(x, y).setRotation(0).setAlpha(0.75);
+    const s: Shot = {
+      img, kind, weapon, vx: 0, vy: -400, r: 3, halfW: 0, damage: 1, pierce: 0, age: 0, life: 2, p0: 0, p1: 0, p2: x, dist: 0, convert: 0, hit: new Set(), alive: true,
+      ...o,
+    };
+    this.shots.push(s);
+    return s;
+  }
+
+  /** Moves shots (wave paths, homing) and culls them. */
+  integrate(dt: number): void {
+    let targets: Homable[] | null = null;
+    for (let i = this.shots.length - 1; i >= 0; i--) {
+      const s = this.shots[i];
+      if (!s.alive) {
+        this.shots.splice(i, 1);
+        continue;
+      }
+      s.age += dt;
+      const img = s.img;
+      if (s.kind === 'wave') {
+        s.dist += Math.abs(s.vy) * dt;
+        img.y += s.vy * dt;
+        img.x = s.p2 + s.p1 * s.p0 * Math.sin((s.dist / 96) * Math.PI * 2);
+      } else if (s.kind === 'homing') {
+        if (s.age > 0.1) {
           targets ??= this.targets();
-          let best: Target | null = null;
-          let bestD = 1e9;
+          let best: Homable | null = null;
+          let bd = 1e12;
           for (const t of targets) {
-            const dd = (t.x - img.x) ** 2 + (t.y - img.y) ** 2;
-            if (t.y < img.y + 30 && dd < bestD) {
-              bestD = dd;
+            const d = (t.x - img.x) ** 2 + (t.y - img.y) ** 2;
+            if (d < bd) {
+              bd = d;
               best = t;
             }
           }
           if (best) {
-            const sp = Math.hypot(d.vx, d.vy);
-            const cur = Math.atan2(d.vy, d.vx);
+            const sp = Math.hypot(s.vx, s.vy);
+            const cur = Math.atan2(s.vy, s.vx);
             const want = Math.atan2(best.y - img.y, best.x - img.x);
-            const diff = Phaser.Math.Angle.Wrap(want - cur);
-            const na = cur + Phaser.Math.Clamp(diff, -d.p0 * dt, d.p0 * dt);
-            d.vx = Math.cos(na) * sp;
-            d.vy = Math.sin(na) * sp;
+            const na = cur + Phaser.Math.Clamp(Phaser.Math.Angle.Wrap(want - cur), -s.p0 * dt, s.p0 * dt);
+            s.vx = Math.cos(na) * sp;
+            s.vy = Math.sin(na) * sp;
           }
-          break;
         }
-        case 'bounce':
-          if ((img.x < 6 && d.vx < 0) || (img.x > GAME_W - 6 && d.vx > 0)) {
-            if (d.p0 > 0) {
-              d.vx = -d.vx;
-              d.p0--;
-            }
-          }
-          break;
-        case 'orbit': {
-          // First 0.45 s: circle around the ship, then launch upward.
-          if (d.age < 0.45) {
-            const a = d.p0 + d.age * 14;
-            const r = d.p1;
-            img.x = ship.x + Math.cos(a) * r;
-            img.y = ship.y + Math.sin(a) * r - d.age * 20;
-            d.vx = 0;
-            d.vy = 0;
-            d.p2 = 1;
-          } else if (d.p2 === 1) {
-            d.vy = -380;
-            d.vx = 0;
-            d.p2 = 2;
-          }
-          break;
-        }
-        default:
-          break;
+        img.x += s.vx * dt;
+        img.y += s.vy * dt;
+        img.setRotation(Math.atan2(s.vy, s.vx) + Math.PI / 2);
+      } else {
+        img.x += s.vx * dt;
+        img.y += s.vy * dt;
+        if (s.kind === 'pulse') img.setAlpha(0.75 * Math.max(0.3, 1 - s.age / s.life));
       }
-    });
+      if (s.age > s.life || img.y < -20 || img.y > GAME_H + 20 || img.x < -20 || img.x > GAME_W + 20) this.kill(s);
+    }
+  }
+
+  /** Shot vs circle test (pulses are wide). */
+  overlaps(s: Shot, x: number, y: number, r: number): boolean {
+    if (s.kind === 'pulse') return Math.abs(s.img.x - x) <= s.halfW + r && Math.abs(s.img.y - y) <= s.r + r;
+    const dx = s.img.x - x;
+    const dy = s.img.y - y;
+    const rr = s.r + r;
+    return dx * dx + dy * dy <= rr * rr;
+  }
+
+  /** Beam vs circle (only on tick frames for damage; mixtape logic uses its own timer). */
+  beamOverlaps(x: number, y: number, r: number): boolean {
+    return this.beamOn && Math.abs(x - this.beamX) <= this.beamHalfW + r && y <= this.beamBottom + r && y >= this.beamTop - r;
+  }
+
+  /** Registers a hit on target id; returns false if this shot already hit it. Consumes pierce. */
+  registerHit(s: Shot, id: number): boolean {
+    if (s.hit.has(id)) return false;
+    s.hit.add(id);
+    if (s.pierce > 0) s.pierce--;
+    else this.kill(s);
+    return true;
+  }
+
+  kill(s: Shot): void {
+    if (!s.alive) return;
+    s.alive = false;
+    this.pool.release(s.img);
+  }
+
+  clear(): void {
+    for (const s of this.shots) this.kill(s);
+    this.shots.length = 0;
+    this.hideBeam();
   }
 }

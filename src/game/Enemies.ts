@@ -1,319 +1,455 @@
 import Phaser from 'phaser';
 import { DEPTH, GAME_H, GAME_W, LIMITS } from '../config';
-import type { BulletShape, EnemyDef, FireSpec } from '../data/types';
-import type { ProjectilePool } from './Projectiles';
+import type { EnemyDef, FireSpec } from '../data/types';
+import type { BulletSystem } from './Bullets';
+import { ENEMY_FRAMES } from '../gfx/gameTextures';
+import { reducedMotion, settings } from '../core/settings';
+import { TUNING } from '../tuning';
 import { audio } from '../audio/AudioDirector';
+import type { Rng } from '../core/rng';
+
+/** A segmented group (crinkle): +1 star when every segment has been calmed. */
+interface Group {
+  id: number;
+  left: number;
+  calmed: number;
+  total: number;
+  bonusStars: number;
+}
 
 export interface Enemy {
   id: number;
   def: EnemyDef;
-  img: Phaser.GameObjects.Image;
+  spr: Phaser.GameObjects.Sprite;
   hp: number;
   maxHp: number;
+  /** Seconds since spawn (movement clock, slowed while drowsy). */
   t: number;
+  /** Seconds fully on screen (fire lock for the first 0.8 s). */
+  onScreenT: number;
   x0: number;
   y0: number;
   dir: 1 | -1;
-  fireT: number;
-  volleys: number;
-  teleMs: number;
-  glint: Phaser.GameObjects.Image | null;
   state: number;
   stateT: number;
-  vx: number;
-  vy: number;
-  flash: number;
   alive: boolean;
-  /** True once the enemy has been fully on screen (culling only after that). */
   entered: boolean;
+  /** Whether this individual fires at all (chance / stage gate / tail-only). */
+  canFire: boolean;
+  fireT: number;
+  volleys: number;
+  /** Remaining telegraph seconds (−1 = none). */
+  teleT: number;
+  spiralLeft: number;
+  spiralStep: number;
+  spiralAngle: number;
+  drowsyT: number;
+  tintT: number;
+  lastTintAt: number;
+  group: Group | null;
+  /** Calm animation running (no collisions). */
+  calming: boolean;
 }
 
-export const BULLET_TEX: Record<BulletShape, string> = {
-  orb: 'eb_orb',
-  petal: 'eb_petal',
-  ring: 'eb_ring',
-  big: 'eb_big',
-};
-export const BULLET_RADIUS: Record<BulletShape, number> = { orb: 3, petal: 3, ring: 4, big: 6 };
-
 export interface EnemyHooks {
-  /** Called when an enemy is defeated by the player. */
-  onDefeat: (e: Enemy) => void;
-  /** Current player position (for aiming). */
+  onCalmed: (e: Enemy, groupBonusStars: number) => void;
   playerPos: () => { x: number; y: number };
 }
 
 let nextId = 1;
+let nextGroup = 1;
 
 /**
- * Owns all regular enemies: data-driven movement + telegraphed fire patterns.
- * Every volley is preceded by a visible "glint" so players can always read what is coming.
+ * The Static: data-driven movement + telegraphed fire. Calm rules enforced here:
+ * ≤ 12 enemies (6 with a boss), ≤ 3 firing types at once, telegraph ≥ 0.6 s, no fire during the
+ * first 0.8 s on screen or below y 480, aimed shots only from ≥ 110 px, ≥ 4 s quiet per 30 s.
  */
 export class EnemyManager {
   readonly list: Enemy[] = [];
   private scene: Phaser.Scene;
-  private shots: ProjectilePool;
+  private bullets: BulletSystem;
   private hooks: EnemyHooks;
-  /** Global fire multiplier (stage pacing / difficulty). */
+  private rng: Rng;
+  /** Difficulty multipliers (fire rate, telegraph length). */
   fireRateMul = 1;
+  telegraphMul = 1;
+  stageIndex = 0;
+  bossPresent = false;
+  /** Quiet-time bookkeeping (seconds). */
+  private clock = 0;
+  private quietUntil = 0;
+  private lastQuietEnd = 0;
+  private boilT = 0;
 
-  constructor(scene: Phaser.Scene, shots: ProjectilePool, hooks: EnemyHooks) {
+  constructor(scene: Phaser.Scene, bullets: BulletSystem, hooks: EnemyHooks, rng: Rng) {
     this.scene = scene;
-    this.shots = shots;
+    this.bullets = bullets;
     this.hooks = hooks;
+    this.rng = rng;
   }
 
   get count(): number {
-    return this.list.length;
+    return this.list.filter((e) => e.alive && !e.calming).length;
   }
 
-  spawn(def: EnemyDef, x: number, y: number, dir: 1 | -1 = 1): Enemy | null {
-    if (this.list.length >= LIMITS.MAX_ENEMIES) return null;
-    const img = this.scene.add.image(x, y, def.texture).setDepth(DEPTH.ENEMY);
-    const e: Enemy = {
+  get cap(): number {
+    return this.bossPresent ? LIMITS.MAX_ENEMIES_WITH_BOSS : LIMITS.MAX_ENEMIES;
+  }
+
+  /** Sum of bullet budgets of live enemies (the director keeps this ≤ the wave budget). */
+  get budgetInUse(): number {
+    let b = 0;
+    for (const e of this.list) if (e.alive && !e.calming && e.canFire) b += e.def.budget;
+    return b;
+  }
+
+  /** Spawns one enemy (or a whole segmented group). Returns false if the screen is full. */
+  spawn(def: EnemyDef, x: number, y: number, dir: 1 | -1 = 1): boolean {
+    const segs = def.segments ?? 1;
+    if (this.count + segs > this.cap) return false;
+    const group: Group | null = segs > 1 ? { id: nextGroup++, left: segs, calmed: 0, total: segs, bonusStars: def.starDrop ?? 0 } : null;
+    const speed = 'speed' in def.move ? def.move.speed : 40;
+    const delay = segs > 1 ? (def.segmentGap ?? 10) / Math.max(10, speed) : 0;
+    for (let k = 0; k < segs; k++) {
+      const isTail = k === segs - 1;
+      const tex = segs > 1 && k > 0 ? `${def.texture}_seg` : def.texture;
+      const e = this.make(def, tex, x, y, dir, group);
+      // followers run the same deterministic path, started later → they trace the head's path
+      e.t = -k * delay;
+      e.spr.setVisible(k === 0);
+      if (segs > 1) e.canFire = isTail && e.canFire;
+      this.list.push(e);
+    }
+    return true;
+  }
+
+  private make(def: EnemyDef, texture: string, x: number, y: number, dir: 1 | -1, group: Group | null): Enemy {
+    const spr = this.scene.add.sprite(x, y, texture, 0).setDepth(DEPTH.ENEMY);
+    if (def.move.kind === 'cross') spr.setFlipX(dir < 0);
+    const hp = Math.round(def.hp * (1 + TUNING.enemyHpPerStage * this.stageIndex));
+    const f = def.fire;
+    let canFire = !!f;
+    if (f) {
+      if (f.fromStage !== undefined && this.stageIndex < f.fromStage) canFire = false;
+      if (f.chance !== undefined && !this.rng.chance(f.chance)) canFire = false;
+    }
+    return {
       id: nextId++,
       def,
-      img,
-      hp: def.hp,
-      maxHp: def.hp,
+      spr,
+      hp,
+      maxHp: hp,
       t: 0,
+      onScreenT: 0,
       x0: x,
       y0: y,
       dir,
-      fireT: def.fire ? def.fire.delay : Infinity,
-      volleys: 0,
-      teleMs: 0,
-      glint: null,
       state: 0,
       stateT: 0,
-      vx: 0,
-      vy: 0,
-      flash: 0,
       alive: true,
       entered: false,
+      canFire,
+      fireT: f ? Math.max(f.delay, LIMITS.NO_FIRE_ENTRY_MS / 1000) : Infinity,
+      volleys: 0,
+      teleT: -1,
+      spiralLeft: 0,
+      spiralStep: 0,
+      spiralAngle: Math.PI / 2,
+      drowsyT: 0,
+      tintT: 0,
+      lastTintAt: -1,
+      group,
+      calming: false,
     };
-    if (def.move.kind === 'cross') img.setFlipX(dir < 0);
-    this.list.push(e);
-    return e;
   }
 
   update(dt: number): void {
+    this.clock += dt;
+    // quiet time: a natural 4 s gap resets the window; otherwise force one every 26 s
+    if (this.bullets.clock - this.bullets.lastEmitAt >= LIMITS.QUIET_MS_PER_30S / 1000 && this.bullets.count === 0) this.lastQuietEnd = this.clock;
+    if (this.clock - this.lastQuietEnd > 30 - LIMITS.QUIET_MS_PER_30S / 1000 && this.clock >= this.quietUntil) {
+      this.quietUntil = this.clock + LIMITS.QUIET_MS_PER_30S / 1000;
+      this.lastQuietEnd = this.quietUntil;
+    }
+    const boil = settings.get('boil') && !reducedMotion();
+    this.boilT += dt;
+    const boilFrame = ENEMY_FRAMES.boil[Math.floor(this.boilT * 4) % 3];
+    const firingTypes = this.firingTypes();
+
     for (let i = this.list.length - 1; i >= 0; i--) {
       const e = this.list[i];
       if (!e.alive) {
         this.list.splice(i, 1);
         continue;
       }
-      e.t += dt;
-      e.stateT += dt;
-      this.move(e, dt);
-      if (e.def.spin) e.img.rotation += e.def.spin * dt;
-      if (e.flash > 0) {
-        e.flash -= dt;
-        if (e.flash <= 0) e.img.clearTint();
+      if (e.calming) continue;
+      const slow = e.drowsyT > 0 ? TUNING.lullaby.drowsyMul : 1;
+      if (e.drowsyT > 0) e.drowsyT -= dt;
+      e.t += dt * slow;
+      if (e.t < 0) continue; // follower not yet started
+      if (!e.spr.visible) e.spr.setVisible(true);
+      e.stateT += dt * slow;
+      this.move(e, dt * slow);
+      // hit tint (cream 40 %, 60 ms)
+      if (e.tintT > 0) {
+        e.tintT -= dt;
+        if (e.tintT <= 0) e.spr.clearTint();
       }
-      const { x, y } = e.img;
-      if (!e.entered && x > 8 && x < GAME_W - 8 && y > 8 && y < GAME_H - 8) e.entered = true;
-      if (e.entered && (y > GAME_H + 40 || y < -70 || x < -50 || x > GAME_W + 50)) {
+      const { x, y } = e.spr;
+      const inside = x > 4 && x < GAME_W - 4 && y > 4 && y < GAME_H - 4;
+      if (inside) {
+        e.entered = true;
+        e.onScreenT += dt;
+      }
+      if (e.entered && (y > GAME_H + 40 || y < -60 || x < -50 || x > GAME_W + 50)) {
         this.remove(e);
         continue;
       }
-      if (!e.entered && e.t > 12) {
+      if (!e.entered && e.t > 14) {
         this.remove(e);
         continue;
       }
-      if (e.def.fire) this.updateFire(e, e.def.fire, dt);
+      // frame: alert during telegraph, else boil
+      e.spr.setFrame(e.teleT >= 0 ? ENEMY_FRAMES.alert : boil ? boilFrame : 0);
+      if (e.canFire && e.def.fire) this.updateFire(e, e.def.fire, dt * slow, firingTypes);
     }
+  }
+
+  /** Distinct enemy types that currently may fire (first 3 on screen win). */
+  private firingTypes(): Set<string> {
+    const s = new Set<string>();
+    for (const e of this.list) {
+      if (!e.alive || e.calming || !e.canFire || e.t < 0) continue;
+      if (s.size < LIMITS.MAX_FIRING_TYPES) s.add(e.def.id);
+    }
+    return s;
   }
 
   private move(e: Enemy, dt: number): void {
     const m = e.def.move;
-    const img = e.img;
+    const s = e.spr;
     switch (m.kind) {
       case 'drift':
-        img.y += m.speed * dt;
+        s.y += m.speed * dt;
         break;
       case 'sine':
-        img.y += m.speed * dt;
-        img.x = e.x0 + Math.sin(e.t * m.freq * Math.PI * 2) * m.amp * e.dir;
+        s.y = e.y0 + m.speed * e.t;
+        s.x = e.x0 + Math.sin(e.t * m.freq * Math.PI * 2) * m.amp * e.dir;
         break;
       case 'swoop': {
+        // descend, then arc across the top of the screen toward the other side
         const k = Math.min(1, e.t * m.curve);
-        img.x += e.dir * m.speed * 0.85 * k * dt;
-        img.y += m.speed * (1 - 0.75 * k) * dt;
-        img.rotation = -e.dir * k * 0.5;
+        s.x += e.dir * m.speed * 0.9 * k * dt;
+        s.y += m.speed * (1 - 0.95 * k) * dt;
+        if (e.t > 1.5 / m.curve) s.y -= m.speed * 0.25 * dt;
         break;
       }
       case 'hover':
         if (e.state === 0) {
-          img.y += m.enterSpeed * dt;
-          if (img.y >= m.stopY) {
+          s.y += m.enterSpeed * dt;
+          if (s.y >= m.stopY) {
             e.state = 1;
             e.stateT = 0;
           }
         } else if (e.state === 1) {
-          img.y = m.stopY + Math.sin(e.stateT * 2) * 3;
+          s.y = m.stopY + Math.sin(e.stateT * 1.6) * 3;
           if (e.stateT >= m.hold) {
             e.state = 2;
             e.stateT = 0;
+            e.canFire = false; // leaving: no more fire
           }
         } else {
           const k = Math.min(1, e.stateT);
-          img.y += (m.exitUp ? -1 : 1) * m.exitSpeed * k * dt;
+          s.y += (m.exitUp ? -1 : 1) * m.exitSpeed * k * dt;
+          if (m.exitUp && e.stateT < 0.1) this.zz(e);
         }
         break;
-      case 'dive':
-        if (e.state === 0) {
-          img.y += m.enterSpeed * dt;
-          if (img.y >= m.stopY) {
-            e.state = 1;
-            e.stateT = 0;
-            this.showGlint(e, m.wait * 1000);
-          }
-        } else if (e.state === 1) {
-          img.y = m.stopY + Math.sin(e.stateT * 10) * 1.2;
-          if (e.stateT >= m.wait) {
-            const p = this.hooks.playerPos();
-            const a = Math.atan2(p.y - img.y, p.x - img.x);
-            e.vx = Math.cos(a) * m.diveSpeed;
-            e.vy = Math.max(40, Math.sin(a) * m.diveSpeed);
-            e.state = 2;
-            this.hideGlint(e);
-          }
+      case 'cross': {
+        const flee = m.fleeAfter !== undefined && e.t > m.fleeAfter * (e.def.wishling ? this.wishlingLifeMul : 1);
+        if (flee) {
+          s.y -= 60 * dt;
+          s.x += e.dir * m.speed * 0.5 * dt;
         } else {
-          img.x += e.vx * dt;
-          img.y += e.vy * dt;
-          img.rotation = Math.atan2(e.vy, e.vx) - Math.PI / 2;
+          s.x += e.dir * m.speed * dt;
+          // shy turnarounds at the walls so the wishling stays on screen until it flees
+          if ((s.x > GAME_W - 18 && e.dir > 0) || (s.x < 18 && e.dir < 0)) {
+            if (e.entered) {
+              e.dir = (e.dir * -1) as 1 | -1;
+              s.setFlipX(e.dir < 0);
+            }
+          }
+          s.y = e.y0 + Math.sin(e.t * 2.6) * m.wobble;
         }
         break;
-      case 'orbit': {
-        const cx = e.x0;
-        const cy = e.y0 + m.speed * e.t;
-        const a = e.t * m.angSpeed * e.dir;
-        img.x = cx + Math.cos(a) * m.radius;
-        img.y = cy + Math.sin(a) * m.radius * 0.6;
-        break;
       }
-      case 'zigzag': {
-        img.y += m.speed * dt;
-        const ph = (e.t / m.period) % 1;
-        const tri = ph < 0.5 ? ph * 4 - 1 : 3 - ph * 4;
-        img.x = e.x0 + tri * m.width * 0.5 * e.dir;
-        break;
-      }
-      case 'cross':
-        img.x += e.dir * m.speed * dt;
-        img.y = e.y0 + Math.sin(e.t * 2.2) * m.wobble;
-        break;
     }
   }
 
-  private updateFire(e: Enemy, f: FireSpec, dt: number): void {
+  /** Wishlings linger 50 % longer with the constellation-sense perk. */
+  wishlingLifeMul = 1;
+
+  private zz(e: Enemy): void {
+    if (reducedMotion()) return;
+    const t = this.scene.add.text(e.spr.x + 8, e.spr.y - 8, 'z z', { fontFamily: '"VT323", monospace', fontSize: '16px', color: '#B7A3E0', resolution: 3 }).setDepth(DEPTH.FX).setAlpha(0.7);
+    this.scene.tweens.add({ targets: t, y: t.y - 18, alpha: 0, duration: 1400, ease: 'Sine.easeOut', onComplete: () => t.destroy() });
+  }
+
+  private updateFire(e: Enemy, f: FireSpec, dt: number, firingTypes: Set<string>): void {
     if (f.volleys !== undefined && e.volleys >= f.volleys) return;
-    // Only shoot while comfortably on screen and not right on top of the player.
-    const onScreen = e.img.y > 16 && e.img.y < GAME_H * 0.72 && e.img.x > 8 && e.img.x < GAME_W - 8;
+    const sx = e.spr.x;
+    const sy = e.spr.y;
+    // ongoing spiral emission
+    if (e.spiralLeft > 0) {
+      e.spiralLeft -= dt;
+      e.spiralStep -= dt;
+      if (e.spiralStep <= 0 && sy < LIMITS.NO_FIRE_BELOW_Y) {
+        e.spiralStep += f.spiralEvery ?? 0.3;
+        this.bullets.spiral(sx, sy, f.count, e.spiralAngle, f.speed, f.bullet ?? 'orb');
+        e.spiralAngle += Phaser.Math.DegToRad(f.spiralStepDeg ?? 20);
+      }
+      return;
+    }
     e.fireT -= dt * this.fireRateMul;
-    const tele = Math.max(LIMITS.TELEGRAPH_MIN_MS, f.telegraph ?? LIMITS.TELEGRAPH_MIN_MS) / 1000;
-    if (onScreen && e.fireT <= tele && !e.glint) {
-      this.showGlint(e, tele * 1000);
-      if (e.img.y < GAME_H * 0.6) audio.sfx('telegraph');
+    const teleSec = (Math.max(LIMITS.TELEGRAPH_MIN_MS, f.telegraph ?? LIMITS.TELEGRAPH_MIN_MS) * this.telegraphMul) / 1000;
+    const canShootNow =
+      e.onScreenT >= LIMITS.NO_FIRE_ENTRY_MS / 1000 && sy > 12 && sy < LIMITS.NO_FIRE_BELOW_Y && sx > 8 && sx < GAME_W - 8 && this.clock >= this.quietUntil && firingTypes.has(e.def.id);
+    if (e.teleT < 0) {
+      if (e.fireT <= teleSec && canShootNow) {
+        e.teleT = teleSec;
+        this.bullets.glow(e.spr, teleSec * 1000, e.def.big ? 1.2 : 0.8);
+      } else if (e.fireT <= 0) {
+        e.fireT = 0.5; // wait for a valid moment
+      }
+      return;
     }
-    if (e.fireT <= 0) {
-      e.fireT = f.interval;
-      this.hideGlint(e);
-      if (!onScreen) return;
-      const p = this.hooks.playerPos();
-      if (Phaser.Math.Distance.Between(e.img.x, e.img.y, p.x, p.y) < LIMITS.MIN_FIRE_DISTANCE) return;
-      e.volleys++;
-      firePattern(this.shots, e.img.x, e.img.y + 4, f, p);
+    e.teleT -= dt;
+    if (e.teleT > 0) return;
+    e.teleT = -1;
+    e.fireT = f.interval;
+    if (!canShootNow) return;
+    const p = this.hooks.playerPos();
+    const aim = Math.atan2(p.y - sy, p.x - sx);
+    const aimed = f.pattern === 'aimed' || f.pattern === 'spread';
+    if (aimed && Phaser.Math.Distance.Between(sx, sy, p.x, p.y) < LIMITS.MIN_FIRE_DISTANCE) return;
+    e.volleys++;
+    const shape = f.bullet ?? 'orb';
+    switch (f.pattern) {
+      case 'aimed':
+        this.bullets.shoot(sx, sy + 4, aim, f.speed, shape);
+        break;
+      case 'spread':
+        this.bullets.fan(sx, sy + 4, aim, f.count, (f.arc ?? 30) / 2, f.speed, shape);
+        break;
+      case 'ring':
+        this.bullets.ringGap(sx, sy, f.count, f.speed, shape, 0, Math.PI / 2, Phaser.Math.DegToRad((f.rotateDeg ?? 0) * (e.volleys - 1)));
+        break;
+      case 'down':
+        for (let i = 0; i < f.count; i++) {
+          const ox = (i - (f.count - 1) / 2) * (f.arc ?? 12);
+          this.bullets.shoot(sx + ox, sy + 6, Math.PI / 2, f.speed, shape);
+        }
+        break;
+      case 'spiral':
+        e.spiralLeft = f.spiralOn ?? 2.4;
+        e.spiralStep = 0;
+        e.spiralAngle = aim;
+        break;
     }
   }
 
-  private showGlint(e: Enemy, ms: number): void {
-    this.hideGlint(e);
-    const g = this.scene.add.image(e.img.x, e.img.y, 'fx_glint').setDepth(DEPTH.ENEMY + 1).setBlendMode(Phaser.BlendModes.ADD).setScale(0.2).setAlpha(0.2);
-    e.glint = g;
-    this.scene.tweens.add({ targets: g, scale: 1, alpha: 0.9, duration: ms, ease: 'Sine.easeIn' });
-  }
-
-  private hideGlint(e: Enemy): void {
-    if (e.glint) {
-      this.scene.tweens.killTweensOf(e.glint);
-      e.glint.destroy();
-      e.glint = null;
+  /** Damage from player weapons. Returns true when the enemy was calmed by this hit. */
+  damage(e: Enemy, amount: number, weaponId = ''): boolean {
+    if (!e.alive || e.calming || e.t < 0) return false;
+    const mul = e.def.damageMul?.[weaponId] ?? 1;
+    e.hp -= amount * mul;
+    const now = this.clock;
+    if (now - e.lastTintAt >= LIMITS.HIT_TINT_GAP_MS / 1000) {
+      e.lastTintAt = now;
+      e.tintT = LIMITS.HIT_TINT_MS / 1000;
+      e.spr.setTint(0x645f57).setTintMode(Phaser.TintModes.ADD); // ≈ cream × 0.4, additive
     }
-  }
-
-  /** Keeps glints glued to their enemies (called after update). */
-  syncGlints(): void {
-    for (const e of this.list) if (e.glint) e.glint.setPosition(e.img.x, e.img.y);
-  }
-
-  /** Applies damage; returns true if the enemy was defeated. */
-  damage(e: Enemy, amount: number): boolean {
-    if (!e.alive) return false;
-    e.hp -= amount;
-    e.flash = 0.06;
-    e.img.setTint(0xfff3d6).setTintMode(Phaser.TintModes.FILL);
     if (e.hp <= 0) {
-      this.hooks.onDefeat(e);
-      this.remove(e);
+      this.calm(e);
       return true;
     }
     return false;
   }
 
+  /** Lullaby: damage + drowsy. */
+  lullaby(e: Enemy, damage: number, drowsySec: number): void {
+    if (!e.alive || e.calming) return;
+    e.drowsyT = Math.max(e.drowsyT, drowsySec);
+    e.teleT = -1;
+    e.spiralLeft = 0;
+    this.damage(e, damage);
+  }
+
+  /** "Beruhigen": eyes become arcs, lines smooth in 0.3 s, fade in 0.4 s. */
+  calm(e: Enemy): void {
+    if (!e.alive || e.calming) return;
+    e.calming = true;
+    e.spr.clearTint();
+    e.spr.setFrame(ENEMY_FRAMES.calm);
+    let bonus = 0;
+    if (e.group) {
+      e.group.calmed++;
+      e.group.left--;
+      if (e.group.calmed === e.group.total) bonus = e.group.bonusStars;
+    }
+    this.hooks.onCalmed(e, bonus);
+    if (e.def.big) audio.sfx('yawn');
+    const done = () => {
+      e.alive = false;
+      e.spr.destroy();
+    };
+    if (reducedMotion()) {
+      this.scene.time.delayedCall(250, done);
+      return;
+    }
+    this.scene.tweens.add({ targets: e.spr, alpha: 0, y: e.spr.y - 6, duration: 400, delay: 300, ease: 'Sine.easeIn', onComplete: done });
+  }
+
+  /** Silent removal (off-screen, stage end). */
   remove(e: Enemy): void {
     if (!e.alive) return;
     e.alive = false;
-    this.hideGlint(e);
-    e.img.destroy();
+    if (e.group) e.group.left--;
+    this.scene.tweens.killTweensOf(e.spr);
+    e.spr.destroy();
+  }
+
+  /** Enemies that can be hit (for weapons / homing). */
+  forEachHittable(fn: (e: Enemy) => void): void {
+    for (const e of this.list) if (e.alive && !e.calming && e.t >= 0) fn(e);
+  }
+
+  /** Contact with the ship (60 % of the body radius). Wishlings never hurt. */
+  touching(x: number, y: number, r: number): Enemy | null {
+    for (const e of this.list) {
+      if (!e.alive || e.calming || e.t < 0 || e.def.wishling) continue;
+      const rr = e.def.radius * 0.6 + r;
+      const dx = e.spr.x - x;
+      const dy = e.spr.y - y;
+      if (dx * dx + dy * dy <= rr * rr) return e;
+    }
+    return null;
+  }
+
+  /** Are any wave enemies (non-wishling) still around? */
+  get anyHostile(): boolean {
+    return this.list.some((e) => e.alive && !e.calming && !e.def.wishling);
+  }
+
+  /** Makes every wave enemy drift away gently (boss arrives / stage ends). */
+  dismissAll(): void {
+    for (const e of this.list) if (e.alive && !e.calming) {
+      e.canFire = false;
+      this.scene.tweens.add({ targets: e.spr, alpha: 0, duration: 600, onComplete: () => this.remove(e) });
+    }
   }
 
   clear(): void {
     for (const e of this.list) this.remove(e);
     this.list.length = 0;
-  }
-}
-
-/** Shared bullet emission, also used by bosses. Speeds are clamped to the calm-design cap. */
-export function firePattern(shots: ProjectilePool, x: number, y: number, f: FireSpec, target: { x: number; y: number }, angleOffsetDeg = 0): void {
-  const shape: BulletShape = f.bullet ?? 'orb';
-  const speed = Math.min(f.speed, LIMITS.ENEMY_BULLET_SPEED_MAX);
-  const aim = Math.atan2(target.y - y, target.x - x);
-  const emit = (a: number, sp = speed) => {
-    shots.spawn(BULLET_TEX[shape], x, y, {
-      vx: Math.cos(a) * sp,
-      vy: Math.sin(a) * sp,
-      radius: BULLET_RADIUS[shape],
-      life: 9,
-      orient: shape === 'petal',
-    });
-  };
-  const off = Phaser.Math.DegToRad(angleOffsetDeg);
-  switch (f.pattern) {
-    case 'aimed':
-      emit(aim + off);
-      break;
-    case 'down':
-      emit(Math.PI / 2 + off);
-      break;
-    case 'spread': {
-      const arc = Phaser.Math.DegToRad(f.arc ?? 40);
-      const n = Math.max(1, f.count);
-      for (let i = 0; i < n; i++) emit(aim + off + (n === 1 ? 0 : -arc / 2 + (arc * i) / (n - 1)));
-      break;
-    }
-    case 'ring': {
-      const n = Math.max(3, f.count);
-      for (let i = 0; i < n; i++) emit(off + (Math.PI * 2 * i) / n + Math.PI / 2);
-      break;
-    }
-    case 'burst': {
-      // A short stream of aimed bullets with decreasing speed so they arrive as a readable line.
-      const n = Math.max(1, f.count);
-      for (let i = 0; i < n; i++) emit(aim + off, speed * (1 - i * 0.12));
-      break;
-    }
   }
 }

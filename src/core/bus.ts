@@ -2,26 +2,24 @@ import Phaser from 'phaser';
 import { TypedEmitter } from './emitter';
 
 /**
- * Cross-scene game events (GameScene -> HUD / overlays). Gameplay code emits, UI listens.
+ * Cross-scene game events (Game → HUD / overlays). Gameplay code emits, UI listens.
  * Use `listen(scene, ...)` in scenes so handlers are removed automatically on shutdown.
  */
 export type GameEvents = {
   'hud:refresh': void;
-  'xp:changed': { xp: number; need: number; level: number };
-  'level:up': { level: number };
-  'hearts:changed': { hearts: number; max: number };
-  'shield:changed': { shield: number };
-  'weapon:changed': { weaponId: string; level: number };
-  'wish:changed': { charge: number; max: number; ready: boolean };
-  'stars:changed': { total: number };
-  'constellation:progress': { id: string; lit: number; total: number };
-  'constellation:complete': { id: string };
-  'boss:show': { id: string; name: string; mid: boolean };
+  'signal:changed': { signal: number; max: number };
+  'xp:changed': { xp: number; need: number; level: number; pending: number };
+  'weapon:changed': { weaponId: string; letter: string; level: number };
+  'lullaby:changed': { count: number; max: number; meter: number };
+  'harmony:changed': { chain: number; mult: number };
+  'constellation:changed': { id: string; mask: number };
+  'clock:changed': { label: string };
+  'boss:show': { name: string; mid: boolean };
   'boss:hp': { frac: number };
   'boss:hide': void;
-  'stage:banner': { title: string; subtitle: string };
-  'stage:progress': { frac: number };
-  toast: { text: string; color?: number };
+  /** Centered message (max 2 visible, each ≥ 2 s). */
+  message: { text: string; ms?: number };
+  'listen:toggle': { on: boolean };
 };
 
 export const bus = new TypedEmitter<GameEvents>();

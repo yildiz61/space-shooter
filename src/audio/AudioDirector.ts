@@ -20,7 +20,16 @@ import { scaleNote, transpose } from './theory';
 export type SfxName =
   | 'shot' | 'hit' | 'pop' | 'star' | 'capsule' | 'weapon' | 'weaponMax' | 'hurt' | 'shield'
   | 'levelUp' | 'wish' | 'wishReady' | 'bossWarn' | 'bossPhase' | 'bossDown' | 'stageClear'
-  | 'uiMove' | 'uiSelect' | 'uiBack' | 'pause' | 'constellation' | 'heart' | 'telegraph';
+  | 'uiMove' | 'uiSelect' | 'uiBack' | 'pause' | 'constellation' | 'heart' | 'telegraph'
+  | 'yawn' | 'phase' | 'bell' | 'mixtapeHit' | 'mixtapeOpen' | 'tune' | 'badge' | 'encore' | 'node'
+  | 'lullaby' | 'tea' | 'wishling' | 'shootingStar' | 'calm' | 'postmark';
+
+/** Interim mapping of design SFX onto the existing voices (replaced by the full §4 audio pass). */
+const ALIAS: Partial<Record<SfxName, SfxName>> = {
+  yawn: 'shield', phase: 'bossPhase', mixtapeHit: 'hit', mixtapeOpen: 'capsule', tune: 'uiMove', badge: 'weapon',
+  encore: 'weaponMax', node: 'constellation', lullaby: 'wish', tea: 'heart', wishling: 'wishReady', shootingStar: 'wishReady',
+  calm: 'pop', postmark: 'pause', bell: 'uiSelect',
+};
 
 type AudioEvents = {
   /** Fired (on the audio clock, via Tone.Draw) once per quarter note: payload = beat index within the bar (0..3). */
@@ -215,6 +224,11 @@ class AudioDirectorImpl extends TypedEmitter<AudioEvents> {
     if (def.id !== this.song.id) this.nextSong = def; // swapped at the next bar line
   }
 
+  /** Plays a song by (design) id; unknown ids fall back to the stage groove until §4 songs land. */
+  playSongById(id: string): void {
+    this.playSong((id in SONGS ? id : id === 'menu' ? 'title' : 'stage1') as SongId);
+  }
+
   stopMusic(): void {
     if (!this.started || !this.musicPlaying) return;
     Tone.getTransport().stop();
@@ -317,8 +331,51 @@ class AudioDirectorImpl extends TypedEmitter<AudioEvents> {
     return scaleNote(k.root, isMinor ? 'minorPentatonic' : 'majorPentatonic', octave, degree);
   }
 
+  /** Stage lead melody (16 degrees) played one note per caught star (DESIGN.md §5 "Harmonie"). */
+  private melodyDef: { root: string; scale: 'majorPentatonic' | 'minorPentatonic'; degrees: number[] } = { root: 'C', scale: 'majorPentatonic', degrees: [2, 3, 4, 3, 5, 4, 3, 2, 1, 2, 3, 1, 0, 1, 2, 0] };
+  private melodyIdx = 0;
+  private lastStarNote = -1;
+
+  setMelody(root: string, scale: 'majorPentatonic' | 'minorPentatonic', degrees: number[]): void {
+    this.melodyDef = { root, scale, degrees };
+    this.melodyIdx = 0;
+  }
+
+  /** Plays the next melody note (a big star adds the fifth). Never resets within a stage. */
+  starNote(big = false): void {
+    if (!this.started) return;
+    const now = Tone.now();
+    if (now - this.lastStarNote < 0.045) return;
+    this.lastStarNote = now;
+    const m = this.melodyDef;
+    const deg = m.degrees[this.melodyIdx % m.degrees.length];
+    this.melodyIdx++;
+    try {
+      const note = scaleNote(m.root, m.scale, 5, deg);
+      this.bell.triggerAttackRelease(big ? [note, transpose(note, 7)] : note, '16n', now + 0.005, 0.32);
+    } catch {
+      /* ignore */
+    }
+  }
+
+  /** Level-up / tea break "tape stop": music detunes down and stops; reverse on resume. */
+  tapeStop(on: boolean): void {
+    if (!this.started) return;
+    this.setMuffled(on);
+    const tr = Tone.getTransport();
+    if (on) tr.pause('+0.4');
+    else if (this.musicPlaying) tr.start('+0.05');
+  }
+
+  /** Radio in the next room: one signal left. */
+  setLowSignal(on: boolean): void {
+    if (!this.started) return;
+    this.warmth.frequency.rampTo(on ? 1200 : this.song.brightness, 2);
+  }
+
   sfx(name: SfxName, opts: { pitch?: number } = {}): void {
     if (!this.started) return;
+    name = ALIAS[name] ?? name;
     const now = Tone.now();
     // Per-sound rate limiting keeps busy moments from turning into noise.
     const minGap: Partial<Record<SfxName, number>> = { shot: 0.11, hit: 0.07, pop: 0.06, star: 0.035, telegraph: 0.25, uiMove: 0.04 };
