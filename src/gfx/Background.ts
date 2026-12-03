@@ -1,162 +1,175 @@
 import Phaser from 'phaser';
-import { DEPTH, GAME_H, GAME_W } from '../config';
-import { reducedMotion } from '../core/settings';
+import { GAME_H, GAME_W } from '../config';
+import { reducedMotion, settings } from '../core/settings';
 import { audio } from '../audio/AudioDirector';
-import { canvasTexture, starPath } from './pixelart';
+import { PALETTE } from '../theme/theme';
+import { SKY, type SkyCtx, type SkyFeature } from './sky/layers';
+import { resolveTheme, type SkySpec, type SkyTheme } from './sky/theme';
+import { L2_SUBSETS, ensureGradient, ensureNebula, ensureStarTextures } from './sky/textures';
+import { MastArchipelago, TitleMoons } from './sky/masts';
+import { TapeNebula } from './sky/tape';
+import { MilkyWay } from './sky/milk';
+import { SnowStatic } from './sky/snow';
 
-export interface SkyTheme {
-  key: string;
-  /** Vertical gradient stops, top → bottom. */
-  gradient: number[];
-  /** Colors for drifting haze/nebula blobs. */
-  haze: number[];
-  /** Background star colors. */
-  stars: number[];
-  /** Multiplier on scroll speed. */
-  speed?: number;
-}
+export type { SkySpec } from './sky/theme';
 
-const toRgba = (c: number, a: number) => `rgba(${(c >> 16) & 255},${(c >> 8) & 255},${c & 255},${a})`;
+/** Dawn gradient of the B2 finale (§10): `dawnTop` → `velvet`, the one sky allowed to be bright. */
+const DAWN_STOPS = [PALETTE.dawnTop, PALETTE.velvet];
+
+/** How much the common layers fade at full dawn (stars go out, the nebula thins into morning haze). */
+const DAWN_FADE = { stars: 0.75, nebula: 0.35 };
 
 /**
- * Parallax night sky: gradient, three star layers (far → near), and soft drifting haze.
- * Stars twinkle gently in time with the music's beat — the sky "listens" to the radio.
- * Reduced motion: layers scroll at a fraction of the speed and nothing pulses.
+ * The layered night sky behind every stage (DESIGN.md §2 "Parallax", §10 "Signatur", §11).
+ *
+ * L0 banded gradient · L2 far twinkling dots · L3 nebula · L4 near dots · L5 the stage's signature
+ * scenery (+ FX). L1, the sky map with pinned stars and constellations, is src/game/SkyMap.ts and
+ * draws above all of this. Everything is pre-baked into canvas textures and shown through a handful
+ * of TileSprites / Images, so a frame only moves tile offsets and a few alphas (phones stay at 60 fps).
+ *
+ * Calm rules: backgrounds ≤ 30 % lightness, layers ≤ 40 px/s, FX ≤ 60 px/s at ≤ 15 % alpha, no
+ * blinking; reduced motion runs L3–L5 at 25 %, hides FX and freezes twinkle / deco / boil.
  */
 export class Background {
   private scene: Phaser.Scene;
-  private layers: { sprite: Phaser.GameObjects.TileSprite; speed: number }[] = [];
-  private haze: Phaser.GameObjects.Image[] = [];
-  private twinkle: Phaser.GameObjects.TileSprite | null = null;
-  private sky: Phaser.GameObjects.Image;
-  private offBeat: () => void;
-  /** Base scroll speed in px/s for the nearest layer. */
-  speed = 26;
+  private theme: SkyTheme;
+  private sky: Phaser.GameObjects.TileSprite;
+  private dawnSky: Phaser.GameObjects.TileSprite | null = null;
+  private far: Phaser.GameObjects.TileSprite[] = [];
+  private nebula: Phaser.GameObjects.TileSprite;
+  private near: Phaser.GameObjects.TileSprite;
+  private feature: SkyFeature | null = null;
+  private ctx: SkyCtx = { time: 0, rm: false, boil: true, dawn: 0 };
+  /** Scroll accumulators (px); applied rounded so layers step in whole pixels. */
+  private scroll = { far: 0, nebula: 0, near: 0 };
+  private dawnTarget = 0;
+  private rmCheckT = 0;
+  private visible = true;
+  private offBeat: (() => void) | null = null;
+  private readonly onEnd = (): void => this.dispose();
 
-  constructor(scene: Phaser.Scene, theme: SkyTheme) {
+  constructor(scene: Phaser.Scene, spec: SkySpec) {
     this.scene = scene;
-    const k = theme.key;
-    if (!scene.textures.exists(`sky_${k}`)) Background.makeTextures(scene, theme);
-    this.sky = scene.add.image(0, 0, `sky_${k}`).setOrigin(0).setDepth(DEPTH.BG).setScrollFactor(0);
-    const defs: [string, number, number][] = [
-      [`stars_far_${k}`, 0.18, 0.55],
-      [`stars_mid_${k}`, 0.42, 0.8],
-      [`stars_near_${k}`, 1, 1],
-    ];
-    for (const [tex, speed, alpha] of defs) {
-      const s = scene.add.tileSprite(0, 0, GAME_W, GAME_H, tex).setOrigin(0).setDepth(DEPTH.BG_STARS).setScrollFactor(0).setAlpha(alpha);
-      this.layers.push({ sprite: s, speed });
+    const th = (this.theme = resolveTheme(spec));
+    this.ctx.rm = reducedMotion();
+    this.ctx.boil = settings.get('boil') && !this.ctx.rm;
+
+    ensureStarTextures(scene);
+    const full = (key: string, depth: number) =>
+      scene.add.tileSprite(0, 0, GAME_W, GAME_H, key).setOrigin(0).setDepth(depth).setScrollFactor(0);
+
+    this.sky = full(ensureGradient(scene, th.key, th.stops), SKY.L0.depth);
+    for (let i = 0; i < L2_SUBSETS; i++) this.far.push(full(`sky_l2_${i}`, SKY.L2.depth).setAlpha(SKY.L2.alpha));
+    this.nebula = full(ensureNebula(scene, th.key, th.haze, th.seed), SKY.L3.depth).setAlpha(th.hazeAlpha);
+    this.near = full('sky_l4', SKY.L4.depth).setAlpha(SKY.L4.alpha);
+    // every stage starts its nebula somewhere else along the tile
+    this.scroll.nebula = -((th.seed * 37) % 1280);
+    this.scroll.far = -((th.seed * 13) % GAME_H);
+    this.scroll.near = -((th.seed * 29) % GAME_H);
+
+    this.feature = this.createFeature(th);
+    if (this.feature?.onBeat) {
+      const f = this.feature;
+      this.offBeat = audio.on('beat', (b) => f.onBeat?.(b));
     }
-    this.twinkle = this.layers[1].sprite;
-    for (let i = 0; i < 4; i++) {
-      const c = theme.haze[i % theme.haze.length];
-      const img = scene.add
-        .image(Phaser.Math.Between(0, GAME_W), Phaser.Math.Between(0, GAME_H), `haze_${k}`)
-        .setDepth(DEPTH.BG + 1)
-        .setTint(c)
-        .setAlpha(0.16 + Math.random() * 0.1)
-        .setScale(1.6 + Math.random() * 1.6)
-        .setBlendMode(Phaser.BlendModes.SCREEN)
-        .setScrollFactor(0);
-      img.setData('drift', 0.25 + Math.random() * 0.25);
-      this.haze.push(img);
-    }
-    this.speed *= theme.speed ?? 1;
-    this.offBeat = audio.on('beat', (b) => this.onBeat(b));
-    scene.events.once(Phaser.Scenes.Events.SHUTDOWN, () => this.offBeat());
+    scene.events.once(Phaser.Scenes.Events.SHUTDOWN, this.onEnd);
+    scene.events.once(Phaser.Scenes.Events.DESTROY, this.onEnd);
+    this.update(0);
   }
 
-  static makeTextures(scene: Phaser.Scene, theme: SkyTheme): void {
-    const k = theme.key;
-    canvasTexture(scene, `sky_${k}`, GAME_W, GAME_H, (ctx, w, h) => {
-      const g = ctx.createLinearGradient(0, 0, 0, h);
-      theme.gradient.forEach((c, i) => g.addColorStop(i / Math.max(1, theme.gradient.length - 1), toRgba(c, 1)));
-      ctx.fillStyle = g;
-      ctx.fillRect(0, 0, w, h);
-      // Ordered dithering bands → soft "lofi print" texture instead of a perfectly smooth gradient.
-      for (let y = 0; y < h; y += 2) {
-        for (let x = (y / 2) % 2; x < w; x += 4) {
-          ctx.fillStyle = 'rgba(0,0,0,0.035)';
-          ctx.fillRect(x, y, 1, 1);
-        }
-      }
-    });
-    const starLayer = (name: string, count: number, sizes: number[], seed: number) => {
-      let s = seed;
-      const rnd = () => ((s = (s * 16807) % 2147483647) / 2147483647);
-      canvasTexture(scene, `${name}_${k}`, GAME_W, GAME_H, (ctx) => {
-        for (let i = 0; i < count; i++) {
-          const x = Math.floor(rnd() * GAME_W);
-          const y = Math.floor(rnd() * GAME_H);
-          const size = sizes[Math.floor(rnd() * sizes.length)];
-          const c = theme.stars[Math.floor(rnd() * theme.stars.length)];
-          ctx.fillStyle = toRgba(c, 0.55 + rnd() * 0.45);
-          if (size <= 1) ctx.fillRect(x, y, 1, 1);
-          else if (size === 2) {
-            ctx.fillRect(x, y, 2, 2);
-          } else {
-            // Tiny 4-point twinkle star
-            ctx.fillRect(x, y - 1, 1, 3);
-            ctx.fillRect(x - 1, y, 3, 1);
-            ctx.fillStyle = toRgba(c, 0.25);
-            ctx.fillRect(x, y - 2, 1, 5);
-            ctx.fillRect(x - 2, y, 5, 1);
-          }
-        }
-      });
-    };
-    starLayer('stars_far', 140, [1, 1, 1, 2], 11);
-    starLayer('stars_mid', 60, [1, 2, 2, 3], 23);
-    starLayer('stars_near', 18, [2, 3, 3], 37);
-    canvasTexture(scene, `haze_${k}`, 96, 96, (ctx) => {
-      const g = ctx.createRadialGradient(48, 48, 0, 48, 48, 48);
-      g.addColorStop(0, 'rgba(255,255,255,0.9)');
-      g.addColorStop(0.5, 'rgba(255,255,255,0.35)');
-      g.addColorStop(1, 'rgba(255,255,255,0)');
-      ctx.fillStyle = g;
-      ctx.fillRect(0, 0, 96, 96);
-    });
-    if (!scene.textures.exists('bg_bigstar')) {
-      canvasTexture(scene, 'bg_bigstar', 11, 11, (ctx) => {
-        ctx.fillStyle = '#fff';
-        starPath(ctx, 5.5, 5.5, 4, 5.5, 1.4);
-        ctx.fill();
-      });
+  private createFeature(th: SkyTheme): SkyFeature | null {
+    switch (th.signature) {
+      case 'masts':
+        return new MastArchipelago(this.scene, th.bpm, th.seed);
+      case 'tape':
+        return new TapeNebula(this.scene, th.seed);
+      case 'milk':
+        return new MilkyWay(this.scene, th.seed);
+      case 'snow':
+        return new SnowStatic(this.scene, th.seed);
+      case 'title':
+        return new TitleMoons(this.scene, th.bpm);
+      default:
+        return null;
     }
   }
 
-  private onBeat(beat: number): void {
-    if (!this.twinkle || reducedMotion() || !this.twinkle.active) return;
-    const strong = beat === 0;
-    this.scene.tweens.add({
-      targets: this.twinkle,
-      alpha: { from: strong ? 1 : 0.92, to: 0.8 },
-      duration: 420,
-      ease: 'Sine.easeOut',
-    });
+  /** Scene shutdown: stop listening to the radio (game objects go with the scene). */
+  private dispose(): void {
+    this.offBeat?.();
+    this.offBeat = null;
+    this.scene.events.off(Phaser.Scenes.Events.SHUTDOWN, this.onEnd);
+    this.scene.events.off(Phaser.Scenes.Events.DESTROY, this.onEnd);
   }
 
   update(dt: number): void {
-    const rm = reducedMotion() ? 0.35 : 1;
-    for (const l of this.layers) l.sprite.tilePositionY -= this.speed * l.speed * dt * rm;
-    for (const h of this.haze) {
-      h.y += this.speed * (h.getData('drift') as number) * dt * rm;
-      if (h.y - h.displayHeight / 2 > GAME_H) {
-        h.y = -h.displayHeight / 2;
-        h.x = Phaser.Math.Between(0, GAME_W);
-      }
+    dt = Math.min(Math.max(dt, 0), 0.1);
+    const c = this.ctx;
+    c.time += dt;
+    // reduced motion follows the OS setting when "auto": re-check twice a second, not every frame
+    this.rmCheckT -= dt;
+    if (this.rmCheckT <= 0) {
+      this.rmCheckT = 0.5;
+      c.rm = reducedMotion();
     }
+    c.boil = settings.get('boil') && !c.rm;
+
+    // dawn approaches its target no faster than full night → dawn in DAWN_MIN_S
+    const step = dt / SKY.DAWN_MIN_S;
+    c.dawn += Phaser.Math.Clamp(this.dawnTarget - c.dawn, -step, step);
+    if (c.dawn > 0 && !this.dawnSky) {
+      this.dawnSky = this.scene.add
+        .tileSprite(0, 0, GAME_W, GAME_H, ensureGradient(this.scene, 'dawn', DAWN_STOPS))
+        .setOrigin(0)
+        .setDepth(SKY.DAWN.depth)
+        .setScrollFactor(0)
+        .setVisible(this.visible);
+    }
+    if (this.dawnSky) this.dawnSky.alpha = c.dawn;
+
+    // parallax (§2): L2 4 px/s, L3 10, L4 22 — reduced motion slows L3–L5 to 25 %
+    const k = this.theme.speedMul * dt;
+    const rmK = c.rm ? SKY.RM_PARALLAX : 1;
+    this.scroll.far += SKY.L2.speed * k;
+    this.scroll.nebula += SKY.L3.speed * k * rmK;
+    this.scroll.near += SKY.L4.speed * k * rmK;
+    const farY = -Math.round(this.scroll.far);
+    for (const f of this.far) f.tilePositionY = farY;
+    this.nebula.tilePositionY = -Math.round(this.scroll.nebula);
+    this.near.tilePositionY = -Math.round(this.scroll.near);
+
+    // L2 twinkle at 0.3 Hz: three subsets 120° apart, so the field as a whole never pulses
+    const starFade = 1 - DAWN_FADE.stars * c.dawn;
+    for (let i = 0; i < this.far.length; i++) {
+      const tw = c.rm ? 0.85 : 0.7 + 0.3 * Math.sin(c.time * Math.PI * 2 * SKY.L2.twinkleHz + (i * Math.PI * 2) / L2_SUBSETS);
+      this.far[i].alpha = SKY.L2.alpha * tw * starFade;
+    }
+    this.near.alpha = SKY.L4.alpha * starFade;
+    this.nebula.alpha = this.theme.hazeAlpha * (1 - DAWN_FADE.nebula * c.dawn);
+
+    this.feature?.update(dt, c);
   }
 
-  /** B2 "snow static": opens a 10 px hole where a star was pinned or an enemy calmed (no-op elsewhere). */
-  punchHole(_x: number, _y: number): void {}
+  /** B2 snow static: opens a persistent 10 px hole where a star was pinned or an enemy calmed (no-op elsewhere). */
+  punchHole(x: number, y: number): void {
+    this.feature?.punchHole?.(x, y);
+  }
 
-  /** Finale: blend the sky toward dawn (0 = night, 1 = full dawn). */
-  setDawn(_t: number): void {}
+  /**
+   * Blends the sky toward the dawn gradient (0 = night, 1 = full dawn). The visible blend follows
+   * the target at most 1/3 per second, so even a jump to 1 takes ≥ 3 s (§2). B2's snow fades out with it.
+   */
+  setDawn(t: number): void {
+    this.dawnTarget = Phaser.Math.Clamp(t, 0, 1);
+  }
 
   setVisible(v: boolean): void {
+    this.visible = v;
     this.sky.setVisible(v);
-    this.layers.forEach((l) => l.sprite.setVisible(v));
-    this.haze.forEach((h) => h.setVisible(v));
+    this.dawnSky?.setVisible(v);
+    for (const f of this.far) f.setVisible(v);
+    this.nebula.setVisible(v);
+    this.near.setVisible(v);
+    this.feature?.setVisible(v);
   }
 }

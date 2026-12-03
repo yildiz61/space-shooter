@@ -41,6 +41,9 @@ export interface GameSceneData {
   stage?: number;
 }
 
+/** Mixtape hit radius: the 20×14 cassette plus its paper wings (forgiving: it crosses at 42 px/s). */
+const MIXTAPE_HIT_R = 14;
+
 type Mode = 'play' | 'mail' | 'tapeEnd' | 'stageEnd';
 
 /**
@@ -117,13 +120,7 @@ export class GameScene extends BaseScene {
 
     // ---------------------------------------------------------------- systems
     const st = this.stage;
-    this.bg = new Background(this, {
-      key: st.id,
-      gradient: [st.sky.top, st.sky.bottom],
-      haze: [st.sky.haze],
-      stars: [PALETTE.cream, PALETTE.staticLilac, PALETTE.starWhite],
-      speed: 1,
-    });
+    this.bg = new Background(this, { stage: st });
     this.sky = new SkyMap(this);
     this.sky.setConstellation(st.constellation, run.constellationMask);
     this.sky.drawEarned(run.earned.map((e) => ({ def: CONSTELLATIONS[e.id as keyof typeof CONSTELLATIONS], mask: 63, gold: e.gold })));
@@ -511,7 +508,7 @@ export class GameScene extends BaseScene {
       // mixtapes
       for (const m of this.gifts.mixtapes) {
         if (!m.alive) continue;
-        if (!w.overlaps(s, m.spr.x, m.spr.y, 10)) continue;
+        if (!w.overlaps(s, m.spr.x, m.spr.y, MIXTAPE_HIT_R)) continue;
         if (!w.registerHit(s, 1_000_000 + m.id)) continue;
         this.gifts.hitMixtape(m);
         break;
@@ -532,7 +529,7 @@ export class GameScene extends BaseScene {
           }
         }
       }
-      for (const m of this.gifts.mixtapes) if (m.alive && w.beamOverlaps(m.spr.x, m.spr.y, 10)) this.gifts.hitMixtape(m, true);
+      for (const m of this.gifts.mixtapes) if (m.alive && w.beamOverlaps(m.spr.x, m.spr.y, MIXTAPE_HIT_R)) this.gifts.hitMixtape(m, true);
     }
   }
 

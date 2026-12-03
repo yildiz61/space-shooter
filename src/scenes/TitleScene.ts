@@ -45,13 +45,7 @@ export class TitleScene extends BaseScene {
     this.started = false;
     this.menu = null;
     this.lastIndex = -1;
-    this.bg = new Background(this, {
-      key: 'title',
-      gradient: [PALETTE.ink, PALETTE.midnight, PALETTE.duskPlum],
-      haze: [PALETTE.velvet],
-      stars: [PALETTE.cream, PALETTE.staticLilac, PALETTE.starWhite],
-      speed: 0.25,
-    });
+    this.bg = new Background(this, { kind: 'title' });
     this.drawEarnedSky();
     const { lamp } = placeHut(this, GAME_W / 2, 252, 5);
     if (!reducedMotion()) this.tweens.add({ targets: lamp, alpha: { from: 1, to: 0.82 }, duration: 2400, yoyo: true, repeat: -1, ease: 'Sine.easeInOut' });
